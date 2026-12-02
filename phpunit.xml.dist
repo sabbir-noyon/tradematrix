@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<phpunit bootstrap="vendor/autoload.php" cacheDirectory=".phpunit.cache"
+         colors="true" failOnWarning="true" failOnRisky="true">
+    <testsuites>
+        <testsuite name="TradeMatrix">
+            <directory>tests/Unit</directory>
+        </testsuite>
+    </testsuites>
+</phpunit>

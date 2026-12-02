@@ -1,0 +1,14 @@
+{
+    "name": "sabbirtechlabs/tradematrix-php-compatibility",
+    "description": "TradeMatrix PHP compatibility checks.",
+    "require-dev": {
+        "phpcompatibility/php-compatibility": "10.0.0-alpha3",
+        "squizlabs/php_codesniffer": "4.0.4"
+    },
+    "config": {
+        "platform": {
+            "php": "8.3.37"
+        },
+        "sort-packages": true
+    }
+}

@@ -1,0 +1,4 @@
+/vendor/
+/tools/php-compatibility/vendor/
+/.phpunit.cache/
+/.playwright-mcp/

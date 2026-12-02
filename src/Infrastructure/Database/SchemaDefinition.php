@@ -1,0 +1,177 @@
+<?php
+
+declare(strict_types=1);
+
+namespace SabbirTechLabs\TradeMatrix\Infrastructure\Database;
+
+final class SchemaDefinition {
+
+	public const COLUMNS = array(
+		'config'       => array(
+			'id'                 => 'TINYINT UNSIGNED NOT NULL',
+			'enabled'            => 'TINYINT UNSIGNED NOT NULL DEFAULT 0',
+			'schema_version'     => 'SMALLINT UNSIGNED NOT NULL',
+			'schema_state'       => 'TINYINT UNSIGNED NOT NULL DEFAULT 0',
+			'pricing_revision'   => 'BIGINT NOT NULL',
+			'cache_epoch'        => 'BINARY(16) NOT NULL',
+			'currency'           => 'CHAR(3) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',
+			'price_decimals'     => 'TINYINT UNSIGNED NOT NULL',
+			'review_required'    => 'TINYINT UNSIGNED NOT NULL DEFAULT 0',
+			'purge_on_uninstall' => 'TINYINT UNSIGNED NOT NULL DEFAULT 0',
+			'updated_at'         => 'DATETIME(6) NOT NULL',
+		),
+		'rules'        => array(
+			'id'             => 'BIGINT NOT NULL AUTO_INCREMENT',
+			'label'          => 'VARCHAR(120) NOT NULL',
+			'status'         => 'TINYINT UNSIGNED NOT NULL',
+			'priority'       => 'SMALLINT NOT NULL',
+			'group_selector' => 'TINYINT UNSIGNED NOT NULL',
+			'target_type'    => 'TINYINT UNSIGNED NOT NULL',
+			'price_mode'     => 'TINYINT UNSIGNED NOT NULL',
+			'allow_zero'     => 'TINYINT UNSIGNED NOT NULL DEFAULT 0',
+			'version'        => 'BIGINT NOT NULL',
+			'currency'       => 'CHAR(3) CHARACTER SET ascii COLLATE ascii_bin NULL',
+			'price_decimals' => 'TINYINT UNSIGNED NULL',
+			'created_at'     => 'DATETIME(6) NOT NULL',
+			'updated_at'     => 'DATETIME(6) NOT NULL',
+		),
+		'rule_groups'  => array(
+			'rule_id'   => 'BIGINT NOT NULL',
+			'group_key' => 'TINYINT UNSIGNED NOT NULL',
+		),
+		'rule_targets' => array(
+			'rule_id'     => 'BIGINT NOT NULL',
+			'target_kind' => 'TINYINT UNSIGNED NOT NULL',
+			'object_id'   => 'BIGINT NOT NULL',
+		),
+		'rule_tiers'   => array(
+			'rule_id'          => 'BIGINT NOT NULL',
+			'min_qty'          => 'SMALLINT UNSIGNED NOT NULL',
+			'adjustment_kind'  => 'TINYINT UNSIGNED NOT NULL',
+			'adjustment_value' => 'DECIMAL(9,3) UNSIGNED NOT NULL',
+		),
+		'mutations'    => array(
+			'operation_id'     => 'BINARY(16) NOT NULL',
+			'request_digest'   => 'BINARY(32) NOT NULL',
+			'resource_type'    => 'TINYINT UNSIGNED NOT NULL',
+			'resource_id'      => 'BIGINT NOT NULL',
+			'resource_version' => 'BIGINT NOT NULL',
+			'pricing_revision' => 'BIGINT NULL',
+			'outcome'          => 'TINYINT UNSIGNED NOT NULL',
+			'created_at'       => 'DATETIME(6) NOT NULL',
+		),
+		'group_state'  => array(
+			'subject_id'           => 'BIGINT NOT NULL',
+			'revision'             => 'BIGINT NOT NULL',
+			'pending_operation_id' => 'BINARY(16) NULL',
+		),
+		'group_audit'  => array(
+			'operation_id'   => 'BINARY(16) NOT NULL',
+			'request_digest' => 'BINARY(32) NOT NULL',
+			'actor_id'       => 'BIGINT NOT NULL',
+			'subject_id'     => 'BIGINT NOT NULL',
+			'from_mask'      => 'TINYINT UNSIGNED NOT NULL',
+			'desired_group'  => 'TINYINT UNSIGNED NOT NULL',
+			'outcome'        => 'TINYINT UNSIGNED NOT NULL',
+			'created_at'     => 'DATETIME(6) NOT NULL',
+			'completed_at'   => 'DATETIME(6) NULL',
+		),
+	);
+
+	public const INDEXES = array(
+		'config'       => array(
+			'PRIMARY' => array( 'id' ),
+		),
+		'rules'        => array(
+			'PRIMARY'         => array( 'id' ),
+			'status_priority' => array( 'status', 'priority', 'id' ),
+		),
+		'rule_groups'  => array(
+			'PRIMARY'    => array( 'rule_id', 'group_key' ),
+			'group_rule' => array( 'group_key', 'rule_id' ),
+		),
+		'rule_targets' => array(
+			'PRIMARY'     => array( 'rule_id', 'target_kind', 'object_id' ),
+			'target_rule' => array( 'target_kind', 'object_id', 'rule_id' ),
+		),
+		'rule_tiers'   => array(
+			'PRIMARY' => array( 'rule_id', 'min_qty' ),
+		),
+		'mutations'    => array(
+			'PRIMARY' => array( 'operation_id' ),
+		),
+		'group_state'  => array(
+			'PRIMARY' => array( 'subject_id' ),
+		),
+		'group_audit'  => array(
+			'PRIMARY'         => array( 'operation_id' ),
+			'subject_outcome' => array( 'subject_id', 'outcome' ),
+			'retention'       => array( 'completed_at' ),
+		),
+	);
+
+	// MariaDB renders CHECK expressions using the normal AND-before-OR precedence.
+	public const CHECKS = array(
+		'config'       => array(
+			'tmx_config_id'       => 'id = 1',
+			'tmx_config_flags'    => 'enabled IN (0,1) AND schema_state IN (0,1) AND review_required IN (0,1) AND purge_on_uninstall IN (0,1)',
+			'tmx_config_revision' => 'schema_version >= 1 AND pricing_revision >= 1',
+			'tmx_config_binding'  => "currency REGEXP '^[A-Z]{3}$' AND price_decimals IN (0,2,3)",
+		),
+		'rules'        => array(
+			'tmx_rules_label'   => 'CHAR_LENGTH(label) >= 1',
+			'tmx_rules_values'  => 'status IN (0,1,2,3) AND group_selector IN (0,1) AND target_type IN (0,1,2) AND price_mode IN (0,1) AND allow_zero IN (0,1) AND version >= 1',
+			'tmx_rules_binding' => "currency IS NULL AND price_decimals IS NULL OR currency IS NOT NULL AND price_decimals IS NOT NULL AND currency REGEXP '^[A-Z]{3}$' AND price_decimals IN (0,2,3)",
+		),
+		'rule_groups'  => array(
+			'tmx_rule_groups_values' => 'rule_id >= 1 AND group_key IN (1,2)',
+		),
+		'rule_targets' => array(
+			'tmx_rule_targets_values' => 'rule_id >= 1 AND target_kind IN (1,2) AND object_id >= 1',
+		),
+		'rule_tiers'   => array(
+			'tmx_rule_tiers_values'  => 'rule_id >= 1 AND min_qty BETWEEN 1 AND 10000 AND adjustment_kind IN (1,2,3)',
+			'tmx_rule_tiers_percent' => 'adjustment_kind <> 1 OR adjustment_value <= 100 AND adjustment_value = ROUND(adjustment_value,2)',
+		),
+		'mutations'    => array(
+			'tmx_mutations_identity' => 'resource_type IN (1,2,3) AND resource_id >= 1 AND resource_version >= 1',
+			'tmx_mutations_shape'    => 'resource_type IN (1,2) AND pricing_revision IS NOT NULL AND pricing_revision >= 1 AND outcome = 1 OR resource_type = 3 AND pricing_revision IS NULL AND outcome IN (0,1,2)',
+		),
+		'group_state'  => array(
+			'tmx_group_state_values' => 'subject_id >= 1 AND revision >= 1',
+		),
+		'group_audit'  => array(
+			'tmx_group_audit_values'     => 'actor_id >= 1 AND subject_id >= 1 AND from_mask BETWEEN 0 AND 3 AND desired_group IN (0,1,2)',
+			'tmx_group_audit_completion' => 'outcome = 0 AND completed_at IS NULL OR outcome IN (1,2) AND completed_at IS NOT NULL',
+		),
+	);
+
+	public const RULE_CHILDREN = array( 'rule_groups', 'rule_targets', 'rule_tiers' );
+
+	public static function foreignKeyName( Tables $tables, string $key ): string {
+		return 'tmx_fk_' . substr( hash( 'sha256', $tables->raw( $key ) ), 0, 24 );
+	}
+
+	public static function create( Tables $tables, string $key ): string {
+		$table = $tables->name( $key );
+		$parts = array();
+		foreach ( self::COLUMNS[ $key ] as $column => $definition ) {
+			$parts[] = Tables::quote( $column ) . ' ' . $definition;
+		}
+		foreach ( self::INDEXES[ $key ] as $name => $columns ) {
+			$index   = $name === 'PRIMARY' ? 'PRIMARY KEY' : 'KEY ' . Tables::quote( $name );
+			$parts[] = $index . ' (' . implode( ',', array_map( Tables::quote( ... ), $columns ) ) . ')';
+		}
+		foreach ( self::CHECKS[ $key ] as $name => $expression ) {
+			$parts[] = 'CONSTRAINT ' . Tables::quote( $name ) . ' CHECK (' . $expression . ')';
+		}
+		if ( in_array( $key, self::RULE_CHILDREN, true ) ) {
+			$parts[] = 'CONSTRAINT ' . Tables::quote( self::foreignKeyName( $tables, $key ) )
+				. ' FOREIGN KEY (rule_id) REFERENCES ' . $tables->name( 'rules' ) . ' (id)'
+				. ' ON DELETE RESTRICT ON UPDATE RESTRICT';
+		}
+
+		return 'CREATE TABLE ' . $table . " (\n    " . implode( ",\n    ", $parts )
+			. "\n) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE " . $tables->collation();
+	}
+}

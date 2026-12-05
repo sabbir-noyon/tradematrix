@@ -10,8 +10,10 @@ use SabbirTechLabs\TradeMatrix\Application\Rules\SettingsService;
 use SabbirTechLabs\TradeMatrix\Application\Security\Authorization;
 use SabbirTechLabs\TradeMatrix\Application\Security\GroupException;
 use SabbirTechLabs\TradeMatrix\Application\Security\GroupService;
+use SabbirTechLabs\TradeMatrix\Application\Simulation\SimulationService;
 use SabbirTechLabs\TradeMatrix\Domain\RuleDefinition;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\AmbiguousCommit;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Simulation\WooCatalog;
 use WP_Error;
 use WP_REST_Request;
 use WP_REST_Response;
@@ -120,7 +122,22 @@ final class Routes {
 			}
 		);
 
-		$groups = new GroupService();
+		$groups    = new GroupService();
+		$simulator = new SimulationService( $ruleService, $groups, new WooCatalog() );
+		self::route(
+			'/simulate',
+			'POST',
+			$rules,
+			static function ( int $actor, WP_REST_Request $request ) use ( $simulator ): array|WP_Error {
+				$body = $request->get_json_params();
+				if ( ! is_array( $body )
+					|| array_diff( array_keys( $request->get_query_params() ), [ 'rest_route', '_locale', '_wpnonce' ] ) !== [] ) {
+					return self::invalid();
+				}
+				return $simulator->evaluate( $actor, $body );
+			}
+		);
+
 		$groupPath = '/customers/(?P<id>[1-9][0-9]{0,18})/group';
 		$manageGroups = Authorization::groups(...);
 		self::route(

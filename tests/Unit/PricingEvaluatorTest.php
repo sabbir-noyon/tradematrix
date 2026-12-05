@@ -59,6 +59,9 @@ final class PricingEvaluatorTest extends TestCase {
 			$this->rule( '1' ),
 		];
 		$expected = $this->evaluate( $rules );
+		self::assertSame( '4', $expected['winner']['rule_id'] );
+		self::assertSame( '3', $this->evaluate( array_slice( $rules, 1 ) )['winner']['rule_id'] );
+		self::assertSame( '2', $this->evaluate( array_slice( $rules, 2 ) )['winner']['rule_id'] );
 		self::assertSame( $expected, $this->evaluate( array_reverse( $rules ) ) );
 		self::assertSame( $expected, $this->evaluate( [ $rules[2], $rules[0], $rules[3], $rules[1] ] ) );
 		self::assertSame( $this->evaluate( [ $rules[0] ] )['winner'], $expected['winner'] );
@@ -96,6 +99,7 @@ final class PricingEvaluatorTest extends TestCase {
 			self::assertSame( $decision, $this->evaluate( array_reverse( $rules ), $qty, $base ) );
 			$expected = intdiv( $cents * ( 10000 - $bp ) + 5000, 10000 );
 			self::assertSame( sprintf( '%d.%02d', intdiv( $expected, 100 ), $expected % 100 ), $decision['effective_unit_price'] );
+			self::assertSame( (string) ( $expected * $qty ), $decision['effective_extended_minor'] );
 		}
 	}
 
@@ -141,5 +145,23 @@ final class PricingEvaluatorTest extends TestCase {
 		self::assertSame( 10000, \SabbirTechLabs\TradeMatrix\Domain\Pricing\Quantity::aggregate( [ 341, 9659 ] ) );
 		$this->expectException( \InvalidArgumentException::class );
 		\SabbirTechLabs\TradeMatrix\Domain\Pricing\Quantity::aggregate( [ 10000, 1 ] );
+	}
+
+	public function testBindingAndEligibilityFailClosed(): void {
+		$rule = $this->rule( '1', tiers: [ [ 'min_qty' => 1, 'kind' => 'fixed_price', 'value' => '9.00' ] ] );
+		$rule['binding'] = [ 'currency' => 'EUR', 'decimals' => 2 ];
+		$state = [ 'epoch' => str_repeat( 'b', 32 ), 'revision' => '8',
+			'binding' => [ 'currency' => 'USD', 'decimals' => 2 ], 'review_required' => false, 'enabled' => true, 'rules' => [ $rule ] ];
+		$evaluate = static function ( array $state, bool $supported = true, int $scale = 2 ): array {
+			$context = new PricingContext( 'USD', $scale, 'standard', '11', null, [], '19.99', 1, $supported, new DateTimeImmutable( '2026-12-05T00:00:00Z' ) );
+			return ( new RuleEvaluator() )->evaluate( $context, PricingSnapshot::fromStorage( $state ) )->toArray();
+		};
+		self::assertSame( 'binding_review_required', $evaluate( $state )['reason'] );
+		self::assertNull( $evaluate( $state )['effective_unit_price'] );
+		$state['rules'] = [];
+		self::assertSame( 'unsupported_product', $evaluate( $state, false )['reason'] );
+		self::assertSame( 'unsupported_precision', $evaluate( $state, true, 4 )['reason'] );
+		$state['enabled'] = false;
+		self::assertSame( 'engine_disabled', $evaluate( $state )['reason'] );
 	}
 }

@@ -1,6 +1,6 @@
 # TradeMatrix storage schema
 
-Schema version 1 uses the active WordPress site's table prefix followed by
+Schema version 2 uses the active WordPress site's table prefix followed by
 tmx_. The [schema definition](../src/Infrastructure/Database/SchemaDefinition.php)
 is the executable specification for types, nullability, defaults, constraints
 and indexes. Every table uses InnoDB and the site's validated utf8mb4
@@ -10,7 +10,7 @@ with microsecond precision. Numeric resource IDs and revisions fit signed
 
 | Table suffix | Key and supporting indexes | Important constraints |
 | --- | --- | --- |
-| tmx_config | Primary key id | Only id 1. Versions and revisions are positive. Flags and readiness are Boolean. Currency is an uppercase three-letter code and scale is 0, 2 or 3. |
+| tmx_config | Primary key id | Only id 1. Versions and revisions are positive. Flags and readiness are Boolean. Currency is an uppercase three-letter code and scale is 0, 2 or 3. A nullable BINARY(16) binding observation token requires pricing disabled and review pending whenever it is populated. |
 | tmx_rules | Auto-increment id primary key. Index on status, priority, id. | Nonempty label, signed small-integer priority, positive version, and explicit status, group, target, mode and allow-zero domains. Currency and scale are either both absent or both valid. |
 | tmx_rule_groups | Primary key rule_id, group_key. Index on group_key, rule_id. | Managed group 1 or 2 and positive rule ID. |
 | tmx_rule_targets | Primary key rule_id, target_kind, object_id. Index on target_kind, object_id, rule_id. | Product/variation or category kind and positive IDs. |
@@ -39,9 +39,17 @@ configuration table and row first. A new row starts with pricing disabled,
 revision 1, a random 16-byte epoch and schema state 0. The remaining tables
 follow. The installer checks engines, collations, columns, key layouts, CHECK
 expressions and foreign keys before setting readiness to 1. An interrupted
-version 1 installation can continue with the same ownership record and
-matching tables. A ready or unrecognized schema is never reset by reactivation.
-A mismatch requires operator recovery.
+installation can continue with the same ownership record and matching tables.
+Version 2 adds the pending binding token and its CHECK constraint in one
+ALTER TABLE statement. Before the ALTER, activation marks version 1 as
+maintenance, disables pricing, requires review and advances the revision
+under the configuration row lock. If the process stops after the ALTER, a
+later activation accepts only the exact version 2 shape plus the durable
+version 1 maintenance marker. It validates all eight tables before marking
+version 2 ready. A ready version 2 reactivation advances the revision and
+requires review while retaining the epoch, original monetary binding, pending
+token, rules, receipts and membership data. A schema mismatch requires
+operator recovery.
 
 Preserve the site ownership option and all plugin tables in a database backup.
 Complete the application's guarded restore epoch rotation before resuming

@@ -19,6 +19,7 @@ final class SchemaDefinition {
 			'review_required'    => 'TINYINT UNSIGNED NOT NULL DEFAULT 0',
 			'purge_on_uninstall' => 'TINYINT UNSIGNED NOT NULL DEFAULT 0',
 			'updated_at'         => 'DATETIME(6) NOT NULL',
+			'binding_pending_token' => 'BINARY(16) NULL',
 		),
 		'rules'        => array(
 			'id'             => 'BIGINT NOT NULL AUTO_INCREMENT',
@@ -117,6 +118,7 @@ final class SchemaDefinition {
 			'tmx_config_flags'    => 'enabled IN (0,1) AND schema_state IN (0,1) AND review_required IN (0,1) AND purge_on_uninstall IN (0,1)',
 			'tmx_config_revision' => 'schema_version >= 1 AND pricing_revision >= 1',
 			'tmx_config_binding'  => "currency REGEXP '^[A-Z]{3}$' AND price_decimals IN (0,2,3)",
+			'tmx_config_pending_binding' => 'binding_pending_token IS NULL OR enabled = 0 AND review_required = 1',
 		),
 		'rules'        => array(
 			'tmx_rules_label'   => 'CHAR_LENGTH(label) >= 1',

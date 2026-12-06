@@ -29,7 +29,16 @@ final class SchemaInspection {
 		);
 	}
 
-	public function assertTables( array $keys ): void {
+	public function hasBindingObservationColumn(): bool {
+		$row = $this->db->row(
+			'SELECT COLUMN_NAME AS column_name FROM information_schema.COLUMNS'
+				. ' WHERE TABLE_SCHEMA = DATABASE() AND BINARY TABLE_NAME = ? AND COLUMN_NAME = ?',
+			array( $this->names['config'], 'binding_pending_token' )
+		);
+		return $row !== null;
+	}
+
+	public function assertTables( array $keys, int $version = Schema::VERSION ): void {
 		$found      = $this->inventory();
 		$columns    = $this->metadata(
 			'SELECT TABLE_NAME AS table_name, COLUMN_NAME AS column_name, COLUMN_TYPE AS column_type,'
@@ -68,9 +77,9 @@ final class SchemaInspection {
 			if (
 				$table === null || $table['object_type'] !== 'BASE TABLE'
 				|| $table['engine'] !== 'InnoDB' || $table['collation_name'] !== $this->tables->collation()
-				|| ! $this->columnsMatch( $key, $columns[ $key ] ?? array() )
+				|| ! $this->columnsMatch( $key, $columns[ $key ] ?? array(), $version )
 				|| ! self::indexesMatch( $key, $indexes[ $key ] ?? array() )
-				|| ! self::checksMatch( $key, $checks[ $key ] ?? array() )
+				|| ! self::checksMatch( $key, $checks[ $key ] ?? array(), $version )
 				|| ! $this->referencesMatch( $key, $references[ $key ] ?? array() )
 			) {
 				// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Table keys are fixed by the caller and the schema map.
@@ -92,8 +101,11 @@ final class SchemaInspection {
 		return $result;
 	}
 
-	private function columnsMatch( string $key, array $columns ): bool {
+	private function columnsMatch( string $key, array $columns, int $version ): bool {
 		$expected = SchemaDefinition::COLUMNS[ $key ];
+		if ( 1 === $version && 'config' === $key ) {
+			unset( $expected['binding_pending_token'] );
+		}
 		if ( array_column( $columns, 'column_name' ) !== array_keys( $expected ) ) {
 			return false;
 		}
@@ -140,13 +152,16 @@ final class SchemaInspection {
 		return $actual === $expected;
 	}
 
-	private static function checksMatch( string $key, array $checks ): bool {
+	private static function checksMatch( string $key, array $checks, int $version ): bool {
 		$actual = array();
 		foreach ( $checks as $check ) {
 			$actual[ $check['constraint_name'] ] = self::normalizeCheck( $check['expression'] );
 		}
 
 		$expected = array_map( self::normalizeCheck( ... ), SchemaDefinition::CHECKS[ $key ] );
+		if ( 1 === $version && 'config' === $key ) {
+			unset( $expected['tmx_config_pending_binding'] );
+		}
 		ksort( $actual );
 		ksort( $expected );
 		return $actual === $expected;

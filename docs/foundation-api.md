@@ -12,7 +12,7 @@ Administrators access the `tradematrix/v1` namespace through WordPress REST auth
 | `/rules/{id}` | PATCH | `epoch`, `request_id`, `expected_version` and `rule`. |
 | `/rules/{id}/clone` | POST | `epoch`, `request_id`, `expected_version` and optional `label`. |
 | `/rules/{id}/enable`, `/disable` or `/archive` | POST | `epoch`, `request_id` and `expected_version`. |
-| `/settings` | GET | Read the epoch, revision, binding, and review state. |
+| `/settings` | GET | Read the epoch, revision, binding, review state and boolean observation_pending. |
 | `/settings` | PATCH | `epoch`, `request_id`, `expected_revision` and `settings`. |
 
 Rules require `manage_woocommerce` and the assigned `tmx_manage_rules` capability. Installation grants it to administrators. An administrator may explicitly delegate this scoped capability to a shop manager. Settings require an administrator and `tmx_manage_settings`.
@@ -22,6 +22,44 @@ Send a JSON object for mutations. The `rule` contains `label`, `status`, `priori
 Settings accepts `enabled` as a boolean and `acknowledge_binding` with a three-letter `currency` and supported integer `decimals`. Resolve incompatible active fixed-money rules before acknowledging a changed binding. Acknowledgement keeps the configuration disabled until a separate enable operation. The effective pricing behavior remains native WooCommerce at every setting.
 
 Take the current epoch from a read and generate a UUID for each mutation. A retry of the same intent reuses the same UUID, epoch and payload. A committed receipt returns the original stable resource/version/revision even when the resource has progressed. Conflict responses require a fresh read. A 503 with an uncertain result requires retry with the same request ID or operator inspection, preserving the original operation identity.
+
+## Monetary binding observation
+
+Currency and price-decimal changes through the normal WordPress option APIs
+reserve a durable observation before the native SQL write. The reservation
+advances the pricing revision, disables pricing and requires review. A matching
+native completion hook confirms the value on the primary database, clears the
+reservation and advances the revision again. A change followed by reversal
+retains the review requirement. WordPress compares option values before SQL.
+For unchanged precision, the observer preserves the existing scalar type when
+WooCommerce's integer sanitizer result has exactly the same stored bytes.
+Same-value calls and changes rejected by
+pre-update filters do not reach the reservation. If TradeMatrix cannot verify
+the reservation, its pre-write hook stops the option write.
+
+A pending observation blocks acknowledgement and enabling. Settings and
+pricing eligibility compare the effective WooCommerce values with direct
+reads of the two persisted options. If a native write fails or its request
+stops before completion, drain all prior option writers, including CLI,
+scheduled jobs and web requests. Inspect the observation after draining:
+
+    wp --user=<administrator> tradematrix binding-status
+
+Use the observed revision and token to reconcile:
+
+    wp --user=<administrator> tradematrix reconcile-binding --expected-revision=<revision> --expected-token=<token> --writers-stopped
+
+The command preserves the original binding, keeps pricing disabled and
+requires a fresh acknowledgement. If reconciliation has an uncertain
+outcome, inspect status before retrying. Keep prior writers stopped
+throughout recovery. The drain flag is an operator attestation.
+
+Changes made through direct SQL, through code that bypasses the option hooks,
+or while TradeMatrix is inactive are outside observation. True reactivation
+forces review. Dynamic filters can change the effective binding without an
+option write. A detected discrepancy fails closed, while a transient
+unsupported change and reversal may leave no durable observation. Keep
+unsupported writers out of deployment and recovery windows.
 
 ## Managed memberships
 

@@ -49,9 +49,15 @@ final class SettingsService {
 			array( $expectedRevision, $input ),
 			static function ( RuleStore $store, array $config ) use ( $expectedRevision, $input, $live ): array {
 				self::requireRevision( $config, $expectedRevision );
-				$binding = WooBinding::stored( $config );
-				$review  = (bool) $config['review_required'] || $binding !== $live;
-				$enabled = $input['enabled'] ?? (bool) $config['enabled'];
+				$binding  = WooBinding::stored( $config );
+				$live     = WooBinding::verified( $store, $live );
+				$pending  = null !== $config['binding_pending_token'];
+				$review   = $pending || (bool) $config['review_required'] || $binding !== $live;
+				$enabled  = $input['enabled'] ?? (bool) $config['enabled'];
+
+				if ( $pending && ( isset( $input['acknowledge_binding'] ) || true === $enabled ) ) {
+					throw RuleException::conflict( 'Resolve the pending monetary option write before acknowledging or enabling pricing.' );
+				}
 
 				if ( isset( $input['acknowledge_binding'] ) ) {
 					if ( $input['acknowledge_binding'] !== $live ) {
@@ -102,6 +108,9 @@ final class SettingsService {
 							$config  = $store->config( true );
 							$binding = WooBinding::stored( $config );
 							self::requireRevision( $config, $expectedRevision );
+							if ( null !== $config['binding_pending_token'] ) {
+								throw RuleException::conflict( 'Resolve the pending monetary option write before rotating the restore epoch.' );
+							}
 							if ( $store->hasPendingGroupOperations() ) {
 								throw RuleException::conflict( 'Resolve pending group operations before rotating the restore epoch.' );
 							}
@@ -131,6 +140,65 @@ final class SettingsService {
 			} catch ( RuntimeException | InvalidArgumentException $reconciliation ) {
 				throw new RuleException( 'tmx_indeterminate', 503, 'Epoch rotation outcome is indeterminate. Inspect current configuration before taking further action.' );
 			}
+		} catch ( RuleException $error ) {
+			throw $error;
+		} catch ( RuntimeException | InvalidArgumentException $error ) {
+			throw RuleException::unavailable();
+		}
+	}
+
+	/**
+	 * Inspect the durable observation as an authorized operator.
+	 *
+	 * @param int $actorId Settings actor.
+	 * @return array
+	 */
+	public function bindingObservation( int $actorId ): array {
+		$this->mutations->assertAuthorized( $actorId );
+		return $this->mutations->read(
+			static fn ( RuleStore $store, array $config ): array => array(
+				'revision' => (string) $config['pricing_revision'],
+				'token'    => null === $config['binding_pending_token'] ? null : bin2hex( $config['binding_pending_token'] ),
+			)
+		);
+	}
+
+	/**
+	 * Resolve a pending observation only after the operator has drained prior option writers.
+	 *
+	 * @param int    $actorId Settings actor.
+	 * @param string $expectedRevision Revision observed after draining writers.
+	 * @param string $expectedToken Token observed after draining writers.
+	 * @return array
+	 */
+	public function reconcileBindingAfterDrain( int $actorId, string $expectedRevision, string $expectedToken ): array {
+		$this->mutations->assertAuthorized( $actorId );
+		$expectedRevision = self::revision( $expectedRevision );
+		if ( ! preg_match( '/\A[0-9a-f]{32}\z/', $expectedToken ) ) {
+			throw RuleException::invalid( 'A valid observation token is required.' );
+		}
+
+		$live = WooBinding::current();
+		try {
+			return $this->mutations->withConnection(
+				static function ( Connection $db, RuleStore $store ) use ( $expectedRevision, $expectedToken, $live ): array {
+					return $db->transaction(
+						static function () use ( $store, $expectedRevision, $expectedToken, $live ): array {
+							$config = $store->config( true );
+							self::requireRevision( $config, $expectedRevision );
+							$token = $config['binding_pending_token'];
+							if ( ! is_string( $token ) || ! hash_equals( bin2hex( $token ), $expectedToken ) ) {
+								throw RuleException::conflict( 'The pending monetary observation changed. Inspect the current status.' );
+							}
+							$store->clearBindingObservation( $config, $token );
+
+							return self::projection( $store, $store->config(), $live );
+						}
+					);
+				}
+			);
+		} catch ( AmbiguousCommit $error ) {
+			throw new RuleException( 'tmx_indeterminate', 503, 'The monetary observation outcome is indeterminate. Inspect the current status before taking further action.' );
 		} catch ( RuleException $error ) {
 			throw $error;
 		} catch ( RuntimeException | InvalidArgumentException $error ) {
@@ -170,7 +238,9 @@ final class SettingsService {
 
 	private static function projection( RuleStore $store, array $config, ?array $live ): array {
 		$binding = WooBinding::stored( $config );
-		$review  = (bool) $config['review_required'] || $binding !== $live
+		$live    = WooBinding::verified( $store, $live );
+		$pending = null !== $config['binding_pending_token'];
+		$review  = $pending || (bool) $config['review_required'] || $binding !== $live
 			|| $store->hasIncompatibleActiveFixedRules( $binding['currency'], $binding['decimals'] );
 
 		return array(
@@ -179,6 +249,7 @@ final class SettingsService {
 			'binding'            => $binding,
 			'current_binding'    => $live,
 			'review_required'    => $review,
+			'observation_pending' => $pending,
 			'enabled'            => ! $review && (bool) $config['enabled'],
 			'enabled_requested'  => (bool) $config['enabled'],
 			'purge_on_uninstall' => false,

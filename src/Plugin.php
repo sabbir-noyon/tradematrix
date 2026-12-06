@@ -10,11 +10,16 @@ use SabbirTechLabs\TradeMatrix\Admin\Commands;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Connection;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Schema;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Tables;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Rules\WooBindingObserver;
 use SabbirTechLabs\TradeMatrix\Rest\Routes;
 use Throwable;
 
 final class Plugin {
 	public static function register( string $pluginFile ): void {
+		// Observe native option changes throughout the request, including before plugins_loaded.
+		if ( ! is_multisite() ) {
+			( new WooBindingObserver() )->register();
+		}
 		register_activation_hook( $pluginFile, [ self::class, 'activate' ] );
 		add_action( 'plugins_loaded', [ self::class, 'boot' ], 20 );
 	}

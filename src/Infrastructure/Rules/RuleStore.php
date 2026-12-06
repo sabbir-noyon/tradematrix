@@ -37,6 +37,44 @@ final class RuleStore {
 		return $row;
 	}
 
+	public function bindingOptions(): array {
+		$table = $this->tables->siteName( 'options' );
+		return array_column(
+			$this->db->rows(
+				"SELECT option_name, option_value FROM {$table} WHERE option_name IN (?, ?)",
+				array( WooBinding::CURRENCY_OPTION, WooBinding::DECIMALS_OPTION )
+			),
+			'option_value',
+			'option_name'
+		);
+	}
+
+	public function beginBindingObservation( array $config, string $token ): void {
+		$table    = $this->tables->name( 'config' );
+		$revision = RuleDefinition::increment( (string) $config['pricing_revision'] );
+		$changed  = $this->db->execute(
+			"UPDATE {$table} SET pricing_revision = ?, binding_pending_token = ?, enabled = 0, review_required = 1, updated_at = UTC_TIMESTAMP(6)
+			WHERE id = 1 AND pricing_revision = ? AND binding_pending_token IS NULL",
+			array( $revision, $token, (string) $config['pricing_revision'] )
+		);
+		if ( 1 !== $changed ) {
+			throw new UnexpectedValueException( 'A monetary binding observation is already pending.' );
+		}
+	}
+
+	public function clearBindingObservation( array $config, string $token ): void {
+		$table    = $this->tables->name( 'config' );
+		$revision = RuleDefinition::increment( (string) $config['pricing_revision'] );
+		$changed  = $this->db->execute(
+			"UPDATE {$table} SET pricing_revision = ?, binding_pending_token = NULL, enabled = 0, review_required = 1, updated_at = UTC_TIMESTAMP(6)
+			WHERE id = 1 AND pricing_revision = ? AND binding_pending_token = ?",
+			array( $revision, (string) $config['pricing_revision'], $token )
+		);
+		if ( 1 !== $changed ) {
+			throw new UnexpectedValueException( 'The pending monetary binding observation changed.' );
+		}
+	}
+
 	public function receipt( string $operationId ): ?array {
 		$table = $this->tables->name( 'mutations' );
 		return $this->db->row( "SELECT * FROM {$table} WHERE operation_id = ?", array( $operationId ) );

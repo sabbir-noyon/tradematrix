@@ -11,6 +11,9 @@ namespace SabbirTechLabs\TradeMatrix\Infrastructure\Rules;
 
 final class WooBinding {
 
+	public const CURRENCY_OPTION = 'woocommerce_currency';
+	public const DECIMALS_OPTION = 'woocommerce_price_num_decimals';
+
 	public static function current(): ?array {
 		if ( ! function_exists( 'get_woocommerce_currency' ) || ! function_exists( 'wc_get_price_decimals' ) ) {
 			return null;
@@ -22,6 +25,27 @@ final class WooBinding {
 		}
 
 		return array( 'currency' => $currency, 'decimals' => $scale );
+	}
+
+	/**
+	 * Require agreement between cached/filtered WooCommerce values and the pinned primary read.
+	 *
+	 * @param RuleStore  $store Pinned transaction store.
+	 * @param array|null $effective Values sampled through WooCommerce before opening the transaction.
+	 * @return array|null
+	 */
+	public static function verified( RuleStore $store, ?array $effective ): ?array {
+		if ( null === $effective ) {
+			return null;
+		}
+		$options  = $store->bindingOptions();
+		$currency = $options[ self::CURRENCY_OPTION ] ?? null;
+		$decimals = $options[ self::DECIMALS_OPTION ] ?? null;
+		if ( $currency !== $effective['currency'] || $decimals !== (string) $effective['decimals'] ) {
+			return null;
+		}
+
+		return $effective;
 	}
 
 	public static function stored( array $config ): array {

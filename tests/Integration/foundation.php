@@ -47,13 +47,24 @@ if ( 'verify-reactivation' === $action ) {
 	$prior = readEvidence( $directory, 'foundation-before-reactivation.json' );
 	$rule  = request( $admin->ID, 'GET', '/rules/' . $prior['rule']['id'], 200 )->get_data();
 	$clone = request( $admin->ID, 'GET', '/rules/' . $prior['clone']['id'], 200 )->get_data();
-	check( $settings === $prior['settings'], 'Activation changed current configuration.' );
+	$expected = $prior['settings'];
+	$expected['revision'] = (string) ( (int) $expected['revision'] + 1 );
+	$expected['review_required'] = true;
+	check( $settings === $expected, 'Reactivation did not disarm pricing for unobserved offline changes, or changed unrelated settings.' );
 	check( $rule['rule'] === $prior['rule'] && $clone['rule'] === $prior['clone'], 'Activation changed or lost stored rule aggregates.' );
 	$replay = request( $admin->ID, 'POST', '/rules', 200, $prior['create_request'] )->get_data();
 	check( $replay['replayed'] && $replay['id'] === $prior['rule']['id'] && $replay['version'] === '1', 'Replay in a separate process did not return the original receipt.' );
 	check( 1 === receiptCount( $prior['create_request']['request_id'] ) && $baseline === $prior['baseline'], 'Receipt or native price changed after activation.' );
-	writeEvidence( $directory, 'foundation-after-reactivation.json', [ 'schema_ready' => true, 'same_configuration_and_rules' => true, 'replay_after_reactivation' => true, 'native_prices' => $baseline ] );
-	echo "Repeat activation retained schema, roles, configuration, rules, receipts and native prices.\n";
+	request( $admin->ID, 'PATCH', '/settings', 200, [
+		'epoch' => $settings['epoch'], 'request_id' => wp_generate_uuid4(), 'expected_revision' => $settings['revision'],
+		'settings' => [ 'acknowledge_binding' => $settings['current_binding'] ],
+	] );
+	$acknowledged = request( $admin->ID, 'GET', '/settings', 200 )->get_data();
+	$expected['review_required'] = false;
+	$expected['revision'] = (string) ( (int) $expected['revision'] + 1 );
+	check( $acknowledged === $expected, 'Acknowledgement changed unrelated settings or did not keep pricing disabled.' );
+	writeEvidence( $directory, 'foundation-after-reactivation.json', [ 'schema_ready' => true, 'binding_review_latched' => true, 'acknowledged_disabled' => true, 'same_rules' => true, 'replay_after_reactivation' => true, 'native_prices' => $baseline ] );
+	echo "Repeat activation latched binding review and retained rules, receipts, roles and native prices. Explicit acknowledgement kept pricing disabled.\n";
 	return;
 }
 

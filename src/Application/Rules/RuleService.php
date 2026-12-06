@@ -59,8 +59,9 @@ final class RuleService {
 		return $this->mutations->read(
 			static function ( RuleStore $store, array $config ) use ( $live ): array {
 				$binding = WooBinding::stored( $config );
+				$live    = WooBinding::verified( $store, $live );
 				$rules   = $store->active();
-				$review  = (bool) $config['review_required'] || $live !== $binding;
+				$review  = null !== $config['binding_pending_token'] || (bool) $config['review_required'] || $live !== $binding;
 
 				foreach ( $rules as &$rule ) {
 					$rule['quarantined'] = null !== $rule['binding'] && $rule['binding'] !== $live;
@@ -218,7 +219,8 @@ final class RuleService {
 	private static function validateWrite( RuleStore $store, array $config, ?array $live, array $body, ?string $id = null ): ?array {
 		$fixed = RuleDefinition::hasFixedAmount( $body );
 		if ( $fixed || 'active' === $body['status'] ) {
-			if ( WooBinding::stored( $config ) !== $live ) {
+			$live = WooBinding::verified( $store, $live );
+			if ( null !== $config['binding_pending_token'] || WooBinding::stored( $config ) !== $live ) {
 				throw RuleException::conflict( 'Review the store currency and precision before saving this rule.' );
 			}
 		}

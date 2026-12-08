@@ -7,6 +7,7 @@ namespace SabbirTechLabs\TradeMatrix;
 use SabbirTechLabs\TradeMatrix\Admin\Notices;
 use SabbirTechLabs\TradeMatrix\Application\Security\Roles;
 use SabbirTechLabs\TradeMatrix\Admin\Commands;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Cart\CartPricing;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Connection;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Schema;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Tables;
@@ -58,6 +59,9 @@ final class Plugin {
 
 		if ( class_exists( Routes::class ) ) {
 			add_action( 'rest_api_init', [ Routes::class, 'register' ] );
+		}
+		if ( CartPricing::previewEnabled() ) {
+			( new CartPricing() )->register();
 		}
 		if ( defined( 'WP_CLI' ) && WP_CLI && class_exists( Commands::class ) ) {
 			Commands::register();

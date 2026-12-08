@@ -50,7 +50,7 @@ final class RuleService {
 	}
 
 	/**
-	 * Get an internal consistent snapshot. No storefront hooks consume it in this version.
+	 * Get an internal consistent snapshot for authorized pricing consumers.
 	 *
 	 * @return array
 	 */

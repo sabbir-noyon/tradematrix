@@ -1,6 +1,6 @@
 # TradeMatrix
 
-TradeMatrix is a WooCommerce plugin foundation for managing wholesale rules and customer groups. It provides restricted REST endpoints, exact decimal rule storage, and recoverable database operations. The pricing engine starts disabled. This version leaves catalog, cart, and order pricing to WooCommerce.
+TradeMatrix is a WooCommerce plugin for managing wholesale rules and customer groups. It provides restricted REST endpoints, exact decimal rule storage, and recoverable database operations. The pricing engine starts disabled. An explicit loopback-only development preview exercises wholesale cart pricing and restricts checkout for affected carts.
 
 ## Local development
 
@@ -16,4 +16,4 @@ php vendor/bin/phpunit
 
 Use `composer install --no-dev --no-plugins --no-scripts` in a separate plugin build to generate the runtime autoloader without development dependencies. Install and activate TradeMatrix after WooCommerce. Activation verifies and initializes its site-prefixed tables and managed roles. Deactivation and uninstall retain merchant data.
 
-See [the storage schema](docs/schema.md) and [the administration API](docs/foundation-api.md) for the implemented contracts. Keep local database configuration, backup files, and browser artifacts out of this checkout.
+See [the storage schema](docs/schema.md), [the administration API](docs/foundation-api.md), and [the WooCommerce cart contract](docs/woocommerce-contract.md) for the implemented boundaries. Keep local database configuration, backup files, and browser artifacts out of this checkout.

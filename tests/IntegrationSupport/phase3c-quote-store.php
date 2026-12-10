@@ -1,0 +1,166 @@
+<?php
+/**
+ * Run reviewed quote persistence checks in the named offline v3 copy.
+ *
+ * @package TradeMatrix
+ */
+
+declare(strict_types=1);
+
+use SabbirTechLabs\TradeMatrix\Application\Cart\Shopper;
+use SabbirTechLabs\TradeMatrix\Application\Rules\SettingsService;
+use SabbirTechLabs\TradeMatrix\Application\Security\Authorization;
+use SabbirTechLabs\TradeMatrix\Application\Security\GroupService;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Checkout\QuoteStore;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Connection;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Schema;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Tables;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Groups\Journal;
+
+if ( PHP_SAPI !== 'cli' || ! defined( 'TMX_QUOTE_OFFLINE_PROBE' ) || ! TMX_QUOTE_OFFLINE_PROBE
+	|| ! defined( 'DB_NAME' ) || DB_NAME !== 'tmxv3probecurrentda98e3a789ee' || DB_USER !== DB_NAME
+	|| DB_HOST !== '127.0.0.1:13781' || 'local' !== wp_get_environment_type() ) {
+	throw new RuntimeException( 'Refusing to run outside the named offline quote probe.' );
+}
+
+$check = static function ( bool $condition, string $message ): void {
+	if ( ! $condition ) {
+		throw new RuntimeException( $message );
+	}
+};
+$deny = static function ( callable $action, string $message ) use ( $check ): void {
+	try {
+		$action();
+	} catch ( UnexpectedValueException $error ) {
+		$check( $error->getMessage() === $message, 'Unexpected denial boundary.' );
+		return;
+	}
+	throw new RuntimeException( 'Expected fail-closed quote decision.' );
+};
+$db = Connection::open();
+$tables = Tables::forSite();
+$quoteTable = $tables->name( 'checkout_quote' );
+$ownerTable = $tables->name( 'checkout_owner' );
+( new Schema( $db, $tables ) )->assertReady();
+$prior = $db->row( "SELECT * FROM {$quoteTable} WHERE order_id=999999" );
+$check( $prior !== null && 'payment_may_have_started' === $prior['state'], 'Missing prior protected attempt.' );
+$priorOwner = $db->row( "SELECT * FROM {$ownerTable} WHERE owner_digest=?", [ $prior['owner_digest'] ] );
+$check( $prior['fence'] === $priorOwner['active_fence'], 'Missing prior owner fence.' );
+$admin = get_user_by( 'login', 'lane_admin' );
+$check( $admin instanceof WP_User && Authorization::settings( $admin->ID ), 'Missing synthetic operator.' );
+$settings = new SettingsService( Authorization::settings(...) );
+$state = $settings->get( $admin->ID );
+$check( ! $state['enabled_requested'] && $state['review_required'] && [ 'currency' => 'USD', 'decimals' => 2 ] === $state['binding'], 'Unsafe fixture preflight.' );
+$nonce = bin2hex( random_bytes( 6 ) );
+$shopperId = wp_insert_user( [
+	'user_login' => 'tmx3c_quote_' . $nonce,
+	'user_pass' => wp_generate_password( 48, true, true ),
+	'user_email' => 'tmx3c-quote-' . $nonce . '@example.test',
+	'role' => 'customer',
+] );
+$check( is_int( $shopperId ), 'Could not create a scoped synthetic shopper.' );
+$groups = new GroupService();
+$assign = static function ( string $group ) use ( $groups, $admin, $shopperId ): void {
+	$view = $groups->get( $admin->ID, $shopperId );
+	$groups->assign( $admin->ID, $shopperId, $view['epoch'], wp_generate_uuid4(), $view['token'], $group );
+};
+$assign( 'standard' );
+$owner = random_bytes( 32 );
+$cart = random_bytes( 32 );
+$material = random_bytes( 32 );
+$store = new QuoteStore( $db, $tables );
+$orderId = null;
+$change = static function ( array $changes ) use ( $settings, $admin ): array {
+	$view = $settings->get( $admin->ID );
+	return $settings->update( $admin->ID, $view['epoch'], wp_generate_uuid4(), $view['revision'], $changes );
+};
+try {
+	$change( [ 'acknowledge_binding' => [ 'currency' => 'USD', 'decimals' => 2 ] ] );
+	$change( [ 'enabled' => true ] );
+	wp_set_current_user( $shopperId );
+	$shopper = ( new Shopper() )->read( true );
+	$check( 'standard' === $shopper['group'], 'Synthetic shopper did not have standard authority.' );
+	$epoch = hex2bin( $shopper['epoch'] );
+	$revision = $shopper['revision'];
+	$authorityDenial = 'Checkout attempt cannot be authorized.';
+	$classic = $store->issue( $owner, $epoch, 'classic', $revision, $cart, $material, $shopper );
+	$blocks = $store->issue( $owner, $epoch, 'blocks', $revision, $cart, $material, $shopper );
+	for ( $i = 1; $i < 5; ++$i ) {
+		$store->issue( $owner, $epoch, 'classic', $revision, $cart, $material, $shopper );
+	}
+	$deny( static fn () => $store->issue( $owner, $epoch, 'classic', $revision, $cart, $material, $shopper ), 'The reviewed quote limit was reached.' );
+	$deny( static fn () => $store->claim( $classic, $owner, $epoch, 'blocks', $revision, $cart, $material, $shopper ), $authorityDenial );
+	$deny( static fn () => $store->claim( $classic, $owner, $epoch, 'classic', $revision, random_bytes( 32 ), $material, $shopper ), $authorityDenial );
+	$deny( static fn () => $store->claim( $classic, $owner, $epoch, 'classic', $revision, $cart, random_bytes( 32 ), $shopper ), $authorityDenial );
+
+	$mismatch = $shopper;
+	$mismatch['binding']['decimals'] = 3;
+	$deny( static fn () => $store->claim( $classic, $owner, $epoch, 'classic', $revision, $cart, $material, $mismatch ), 'Checkout monetary authority changed.' );
+
+	// Observe a real, committed membership transition while native roles are being written.
+	$observed = false;
+	$observe = static function ( int $id, string $role ) use ( $db, $tables, $shopperId, $store, $classic, $owner, $epoch, $revision, $cart, $material, $shopper, $check, $deny, &$observed ): void {
+		if ( $id !== $shopperId || 'tmx_wholesale_vip' !== $role ) {
+			return;
+		}
+		$check( null !== ( new Journal( $db, $tables ) )->subject( $id )['operation'], 'Expected durable pending membership.' );
+		$deny( static fn () => $store->claim( $classic, $owner, $epoch, 'classic', $revision, $cart, $material, $shopper ), 'Checkout membership authority changed.' );
+		$observed = true;
+	};
+	add_action( 'add_user_role', $observe, 10, 2 );
+	try {
+		$assign( 'vip' );
+	} finally {
+		remove_action( 'add_user_role', $observe, 10 );
+	}
+	$check( $observed, 'Pending membership callback did not execute.' );
+	$assign( 'standard' );
+	wp_set_current_user( 0 );
+	wp_set_current_user( $shopperId );
+	$shopper = ( new Shopper() )->read( true );
+	$revision = $shopper['revision'];
+	$deny( static fn () => $store->claim( $classic, $owner, $epoch, 'classic', $revision, $cart, $material, $shopper ), $authorityDenial );
+
+	// A distinct owner and fresh reviewed quote prove the successful transition.
+	$claimOwner = random_bytes( 32 );
+	$classic = $store->issue( $claimOwner, $epoch, 'classic', $revision, $cart, $material, $shopper );
+	$blocks = $store->issue( $claimOwner, $epoch, 'blocks', $revision, $cart, $material, $shopper );
+	$fence = $store->claim( $classic, $claimOwner, $epoch, 'classic', $revision, $cart, $material, $shopper );
+	$check( strlen( $fence ) === 32, 'Invalid fence length.' );
+	$deny( static fn () => $store->claim( $classic, $claimOwner, $epoch, 'classic', $revision, $cart, $material, $shopper ), $authorityDenial );
+	$deny( static fn () => $store->claim( $blocks, $claimOwner, $epoch, 'blocks', $revision, $cart, $material, $shopper ), $authorityDenial );
+	$order = wc_create_order( [ 'status' => 'checkout-draft', 'customer_id' => $shopperId, 'created_via' => 'tmx-quote-store-probe' ] );
+	$check( $order instanceof WC_Order && 'checkout-draft' === $order->get_status(), 'Missing offline checkout draft.' );
+	$orderId = (string) $order->get_id();
+	$deny( static fn () => $store->bindOrder( $classic, $claimOwner, $epoch, $revision, random_bytes( 32 ), $orderId, $shopper ), $authorityDenial );
+	$store->bindOrder( $classic, $claimOwner, $epoch, $revision, $fence, $orderId, $shopper );
+	$store->markPaymentMayHaveStarted( $classic, $claimOwner, $epoch, $revision, $fence, $orderId, $shopper );
+	$deny( static fn () => $store->markPaymentMayHaveStarted( $classic, $claimOwner, $epoch, $revision, $fence, $orderId, $shopper ), $authorityDenial );
+	$row = $db->row( "SELECT state, order_id, claim_revision FROM {$quoteTable} WHERE quote_digest=?", [ $classic->digest() ] );
+	$check( 'payment_may_have_started' === $row['state'] && $orderId === (string) $row['order_id'] && $revision === (string) $row['claim_revision'], 'Missing durable fenced payment marker.' );
+} finally {
+	wp_set_current_user( $admin->ID );
+	$change( [ 'enabled' => false ] );
+	$assign( 'none' );
+	( new Schema( $db, $tables ) )->install( 'USD', 2 );
+	$check( $prior === $db->row( "SELECT * FROM {$quoteTable} WHERE order_id=999999" ), 'The prior unresolved attempt changed.' );
+	$check( $priorOwner === $db->row( "SELECT * FROM {$ownerTable} WHERE owner_digest=?", [ $prior['owner_digest'] ] ), 'The prior unresolved owner changed.' );
+	$final = $settings->get( $admin->ID );
+	$check( ! $final['enabled_requested'] && $final['review_required'], 'Offline scope did not return to disabled with review.' );
+	$db->close();
+}
+
+echo wp_json_encode( [
+	'schema' => DB_NAME,
+	'checkout_draft' => $orderId,
+	'five_quote_limit' => true,
+	'material_cart_and_channel_denial' => true,
+	'pinned_binding_denial' => true,
+	'pending_membership_denial' => true,
+	'changed_membership_denial' => true,
+	'duplicate_and_cross_channel_claim_denial' => true,
+	'wrong_fence_denial' => true,
+	'payment_marker_cas' => true,
+	'prior_unresolved_preserved' => true,
+	'final_disabled_review' => true,
+] ), PHP_EOL;

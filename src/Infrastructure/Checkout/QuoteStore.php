@@ -1,0 +1,185 @@
+<?php
+/**
+ * Reviewed checkout persistence on the verified primary.
+ *
+ * @package TradeMatrix
+ */
+
+declare(strict_types=1);
+
+namespace SabbirTechLabs\TradeMatrix\Infrastructure\Checkout;
+
+use InvalidArgumentException;
+use UnexpectedValueException;
+use SabbirTechLabs\TradeMatrix\Domain\Checkout\QuoteReference;
+use SabbirTechLabs\TradeMatrix\Domain\RuleDefinition;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Connection;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Schema;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Tables;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Groups\Journal;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Rules\RuleStore;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Rules\WooBinding;
+
+final class QuoteStore {
+
+	private readonly string $owners;
+	private readonly string $quotes;
+
+	public function __construct( private readonly Connection $db, private readonly Tables $tables ) {
+		$this->owners = $tables->name( 'checkout_owner' );
+		$this->quotes = $tables->name( 'checkout_quote' );
+	}
+
+	public function issue( string $owner, string $epoch, string $channel, string $revision, string $cart, string $material, array $shopper ): QuoteReference {
+		self::validate( $channel, $cart, $material );
+		$quote = QuoteReference::issue();
+		$this->withAuthority(
+			$owner,
+			$epoch,
+			$revision,
+			$shopper,
+			function () use ( $owner, $epoch, $channel, $revision, $cart, $material, $quote, $shopper ): void {
+				$this->db->execute( "INSERT INTO {$this->owners} (owner_digest) VALUES (?) ON DUPLICATE KEY UPDATE owner_digest = owner_digest", [ $owner ] );
+				$this->requireOwner( $owner, null );
+				$this->db->execute(
+					"DELETE FROM {$this->quotes} WHERE owner_digest = ? AND channel = ? AND state = 'presented'
+					AND fence IS NULL AND expires_at <= UNIX_TIMESTAMP() ORDER BY expires_at, quote_digest LIMIT 25",
+					[ $owner, $channel ]
+				);
+				$count = $this->db->row(
+					"SELECT COUNT(*) AS live FROM {$this->quotes} WHERE owner_digest = ? AND epoch = ? AND channel = ? AND state = 'presented' AND expires_at > UNIX_TIMESTAMP()",
+					[ $owner, $epoch, $channel ]
+				);
+				if ( null === $count || (int) $count['live'] >= 5 ) {
+					throw new UnexpectedValueException( 'The reviewed quote limit was reached.' );
+				}
+				$this->changed( $this->db->execute(
+					"INSERT INTO {$this->quotes} (quote_digest, owner_digest, epoch, channel, revision, cart_digest, material_digest, shopper_id, shopper_revision, shopper_roles_digest, expires_at, state)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, UNHEX(?), UNIX_TIMESTAMP() + 900, 'presented')",
+					[ $quote->digest(), $owner, $epoch, $channel, $revision, $cart, $material, $shopper['actor'], $shopper['subject'], $shopper['roles'] ]
+				) );
+			}
+		);
+		return $quote;
+	}
+
+	public function claim( QuoteReference $quote, string $owner, string $epoch, string $channel, string $revision, string $cart, string $material, array $shopper ): string {
+		self::validate( $channel, $cart, $material );
+		$fence = random_bytes( 32 );
+		$this->withAuthority(
+			$owner,
+			$epoch,
+			$revision,
+			$shopper,
+			function () use ( $quote, $owner, $epoch, $channel, $revision, $cart, $material, $fence, $shopper ): void {
+				$this->requireOwner( $owner, null );
+				$this->changed( $this->db->execute(
+					"UPDATE {$this->quotes} SET state = 'claimed', fence = ?, claim_revision = ?
+					WHERE quote_digest = ? AND owner_digest = ? AND epoch = ? AND channel = ? AND cart_digest = ? AND material_digest = ?
+					AND shopper_id = ? AND shopper_revision = ? AND shopper_roles_digest = UNHEX(?)
+					AND state = 'presented' AND fence IS NULL AND expires_at > UNIX_TIMESTAMP()",
+					[ $fence, $revision, $quote->digest(), $owner, $epoch, $channel, $cart, $material, $shopper['actor'], $shopper['subject'], $shopper['roles'] ]
+				) );
+				$this->changed( $this->db->execute(
+					"UPDATE {$this->owners} SET active_fence = ? WHERE owner_digest = ? AND active_fence IS NULL",
+					[ $fence, $owner ]
+				) );
+			}
+		);
+		return $fence;
+	}
+
+	public function bindOrder( QuoteReference $quote, string $owner, string $epoch, string $revision, string $fence, string $orderId, array $shopper ): void {
+		$this->advance( $quote, $owner, $epoch, $revision, $fence, $orderId, $shopper, false );
+	}
+
+	public function markPaymentMayHaveStarted( QuoteReference $quote, string $owner, string $epoch, string $revision, string $fence, string $orderId, array $shopper ): void {
+		$this->advance( $quote, $owner, $epoch, $revision, $fence, $orderId, $shopper, true );
+	}
+
+	private function advance( QuoteReference $quote, string $owner, string $epoch, string $revision, string $fence, string $orderId, array $shopper, bool $payment ): void {
+		if ( 32 !== strlen( $fence ) ) {
+			throw new InvalidArgumentException( 'Invalid checkout authority.' );
+		}
+		RuleDefinition::positiveId( $orderId );
+		$this->withAuthority(
+			$owner,
+			$epoch,
+			$revision,
+			$shopper,
+			function () use ( $quote, $owner, $epoch, $revision, $fence, $orderId, $payment, $shopper ): void {
+				$this->requireOwner( $owner, $fence );
+				$sql = $payment
+					? "UPDATE {$this->quotes} SET state = 'payment_may_have_started' WHERE order_id = ? AND state = 'order_bound'"
+					: "UPDATE {$this->quotes} SET order_id = ?, state = 'order_bound' WHERE order_id IS NULL AND state = 'claimed'";
+				$this->changed( $this->db->execute(
+					$sql . ' AND quote_digest = ? AND owner_digest = ? AND epoch = ? AND fence = ? AND claim_revision = ? AND shopper_id = ? AND shopper_revision = ? AND shopper_roles_digest = UNHEX(?)',
+					[ $orderId, $quote->digest(), $owner, $epoch, $fence, $revision, $shopper['actor'], $shopper['subject'], $shopper['roles'] ]
+				) );
+			}
+		);
+	}
+
+	private function withAuthority( string $owner, string $epoch, string $revision, array $shopper, callable $work ): void {
+		if ( 32 !== strlen( $owner ) || 16 !== strlen( $epoch )
+			|| ! is_int( $shopper['actor'] ?? null ) || $shopper['actor'] <= 0
+			|| ! in_array( $shopper['group'] ?? null, [ 'standard', 'vip' ], true )
+			|| ! is_string( $shopper['roles'] ?? null ) || ! preg_match( '/\A[a-f0-9]{64}\z/', $shopper['roles'] )
+			|| ! is_array( $shopper['binding'] ?? null )
+			|| ( $shopper['epoch'] ?? null ) !== bin2hex( $epoch ) || ( $shopper['revision'] ?? null ) !== $revision ) {
+			throw new InvalidArgumentException( 'Invalid checkout authority.' );
+		}
+		RuleDefinition::positiveId( $revision );
+		RuleDefinition::positiveId( $shopper['subject'] ?? null );
+		( new Schema( $this->db, $this->tables ) )->assertReady();
+		$this->db->transaction(
+			function () use ( $epoch, $revision, $shopper, $work ): void {
+				$store  = new RuleStore( $this->db, $this->tables );
+				$config = $store->config( true );
+				if ( ! hash_equals( $config['cache_epoch'], $epoch ) || $revision !== (string) $config['pricing_revision']
+					|| 1 !== (int) $config['enabled'] || 0 !== (int) $config['review_required'] || null !== $config['binding_pending_token'] ) {
+					throw new UnexpectedValueException( 'Checkout authority changed.' );
+				}
+				$binding = WooBinding::stored( $config );
+				if ( $binding !== $shopper['binding'] || $binding !== WooBinding::verified( $store, $binding ) ) {
+					throw new UnexpectedValueException( 'Checkout monetary authority changed.' );
+				}
+				$this->requireShopper( $shopper );
+				$work();
+			}
+		);
+	}
+
+	private function requireShopper( array $shopper ): void {
+		$subject = ( new Journal( $this->db, $this->tables ) )->subject( $shopper['actor'], true );
+		$meta    = $this->tables->siteName( 'usermeta' );
+		$rows    = $this->db->rows(
+			"SELECT meta_value FROM {$meta} WHERE user_id = ? AND meta_key = ? LIMIT 2 FOR UPDATE",
+			[ $shopper['actor'], $this->tables->sitePrefix() . 'capabilities' ]
+		);
+		if ( null !== $subject['operation'] || (string) $subject['revision'] !== $shopper['subject']
+			|| 1 !== count( $rows ) || ! is_string( $rows[0]['meta_value'] )
+			|| ! hash_equals( $shopper['roles'], hash( 'sha256', $rows[0]['meta_value'] ) ) ) {
+			throw new UnexpectedValueException( 'Checkout membership authority changed.' );
+		}
+	}
+
+	private function requireOwner( string $owner, ?string $fence ): void {
+		$row = $this->db->row( "SELECT active_fence FROM {$this->owners} WHERE owner_digest = ? FOR UPDATE", [ $owner ] );
+		if ( null === $row || $row['active_fence'] !== $fence ) {
+			throw new UnexpectedValueException( 'Checkout attempt cannot be authorized.' );
+		}
+	}
+
+	private function changed( int $rows ): void {
+		if ( 1 !== $rows ) {
+			throw new UnexpectedValueException( 'Checkout attempt cannot be authorized.' );
+		}
+	}
+
+	private static function validate( string $channel, string $cart, string $material ): void {
+		if ( 32 !== strlen( $cart ) || 32 !== strlen( $material ) || ! in_array( $channel, [ 'classic', 'blocks' ], true ) ) {
+			throw new InvalidArgumentException( 'Invalid checkout authority.' );
+		}
+	}
+}

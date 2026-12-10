@@ -52,6 +52,14 @@ membership or settings change. Store API preview responses use private,
 no-store cache controls, and native cart session totals are invalidated for
 affected carts so a new request recalculates current prices.
 
+Turning off price previews while TradeMatrix remains active preserves the
+checkout hold on a cart that carries the previously affected marker. An
+inactive plugin cannot enforce its checkout hooks. Before temporarily
+deactivating TradeMatrix on a store with affected sessions, place both
+checkout channels into maintenance and drain active checkout requests.
+Reconcile any outstanding order attempts and verify restored native totals
+before reopening checkout.
+
 The preview leaves unaffected native retail checkout and placed-order data
 with WooCommerce. Native checkout draft rejection remains in force on
 existing-order pay paths. Presented quote verification, payment retries,

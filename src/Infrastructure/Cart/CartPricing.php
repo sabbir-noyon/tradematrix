@@ -55,7 +55,6 @@ final class CartPricing {
 		add_action( 'woocommerce_cart_updated', $this->discardStoredTotals(...) );
 		add_action( 'template_redirect', $this->preventPageCaching(...) );
 		add_filter( 'rest_post_dispatch', $this->preventStoreCaching(...), 100, 3 );
-		( new CheckoutGuard( $this->affected(...) ) )->register();
 	}
 
 	public function preventPageCaching(): void {

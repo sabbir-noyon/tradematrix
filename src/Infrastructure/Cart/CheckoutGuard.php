@@ -31,9 +31,8 @@ final class CheckoutGuard {
 	public function __construct( private readonly Closure $affected ) {}
 
 	public function register(): void {
-		// Phase 3B is a test preview only. Existing orders keep WooCommerce's native payment flow.
-		if ( ! defined( 'TRADEMATRIX_LOCAL_CART_PREVIEW' ) || true !== TRADEMATRIX_LOCAL_CART_PREVIEW
-			|| 'local' !== wp_get_environment_type()
+		// Keep prior preview holds when the operator switches off price calculation.
+		if ( 'local' !== wp_get_environment_type()
 			|| ! in_array( wp_parse_url( home_url(), PHP_URL_HOST ), [ '127.0.0.1', '[::1]', '::1' ], true )
 		) {
 			return;

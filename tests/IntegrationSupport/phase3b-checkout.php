@@ -7,8 +7,9 @@
 
 use SabbirTechLabs\TradeMatrix\Infrastructure\Cart\CartPricing;
 
+$disabledPreview = ( $args[3] ?? '' ) === 'test-disabled-preview';
 if ( ! defined( 'WP_CLI' ) || ! WP_CLI || getenv( 'TRADEMATRIX_INTEGRATION' ) !== '1'
-	|| ! CartPricing::previewEnabled() || ! in_array( DB_NAME, [ 'tmx_current', 'tmx_minimum' ], true )
+	|| CartPricing::previewEnabled() === $disabledPreview || ! in_array( DB_NAME, [ 'tmx_current', 'tmx_minimum' ], true )
 	|| ! in_array( home_url(), [ 'http://127.0.0.1:18781', 'http://127.0.0.1:18782' ], true )
 	|| ! has_filter( 'pre_wp_mail' ) || ! has_filter( 'pre_http_request' ) ) {
 	throw new RuntimeException( 'Use a guarded TradeMatrix integration lane.' );
@@ -47,9 +48,16 @@ $check( is_string( $key ) && [ 'cod' ] === array_keys( WC()->payment_gateways()-
 	'The test requires its synthetic product and isolated native COD configuration.' );
 WC()->cart->calculate_totals();
 $found = WC()->cart->get_cart_item( $key )['data']->get_price( 'edit' );
+$native = wc_format_decimal( $product->get_price( 'edit' ), wc_get_price_decimals() );
 $check( wc_format_decimal( $found, wc_get_price_decimals() ) === $expected
-	&& wc_format_decimal( $product->get_price( 'edit' ), wc_get_price_decimals() ) !== $expected,
-	'The actual synthetic cart did not receive the expected wholesale preview.' );
+	&& ( $disabledPreview ? $native === $expected : $native !== $expected ),
+	'The actual synthetic cart did not receive the expected unit price.' );
+if ( $disabledPreview ) {
+	// Represent the server-owned line marker retained on an affected pre-opt-out cart.
+	$contents = WC()->cart->get_cart_contents();
+	$contents[ $key ]['tmx_cart_preview_v1'] = '1';
+	WC()->cart->set_cart_contents( $contents );
+}
 
 $orders = static fn () => wc_get_orders( [
 	'limit'   => 1,

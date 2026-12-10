@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory)][string] $LaneRoot,
     [Parameter(Mandatory)][string] $EvidenceDirectory,
     [ValidateSet('standard', 'vip')][string] $Group = 'vip',
-    [ValidateSet('rule', 'membership')][string] $Case = 'rule'
+    [ValidateSet('rule', 'membership', 'binding')][string] $Case = 'rule'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -69,6 +69,9 @@ $operations = [Collections.Generic.List[object]]::new()
 $mutated = Join-Path $evidence 'mutated.json'
 $intent = Join-Path $evidence 'mutation-intent.json'
 try {
+    if ($Case -eq 'binding') {
+        Wait-RaceProcess (Start-RaceProcess 'prepare-binding')
+    }
     $worker = Start-RaceProcess 'worker'
     $ready = Join-Path $evidence 'ready.json'
     $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -114,6 +117,18 @@ try {
         }
     } elseif (Test-Path -LiteralPath $intent -PathType Leaf) {
         throw 'An authority mutation may have committed. Inspect its preserved intent and actual fixture state before proceeding.'
+    }
+    if ($Case -eq 'binding' -and (Test-Path -LiteralPath (Join-Path $evidence 'fixture-owned.json') -PathType Leaf)) {
+        $retire = Start-RaceProcess 'retire-binding'
+        try {
+            Wait-RaceProcess $retire
+        } finally {
+            if ($retire.Process.HasExited) {
+                $logs = $retire.Stdout.GetAwaiter().GetResult() + $retire.Stderr.GetAwaiter().GetResult()
+                [IO.File]::WriteAllText((Join-Path $evidence 'retire-binding.log'), $logs)
+                $retire.Process.Dispose()
+            }
+        }
     }
 }
 

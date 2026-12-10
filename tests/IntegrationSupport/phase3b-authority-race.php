@@ -42,8 +42,8 @@ $check = static function ( bool $condition, string $message ): void {
 [ $action, $case, $group, $evidence ] = array_pad( $args, 4, '' );
 $evidence = realpath( $evidence );
 $runtime = realpath( dirname( ABSPATH, 2 ) );
-$check( in_array( $action, [ 'worker', 'mutate', 'restore' ], true )
-	&& in_array( $case, [ 'rule', 'membership' ], true )
+$check( in_array( $action, [ 'worker', 'mutate', 'restore', 'prepare-binding', 'retire-binding' ], true )
+	&& in_array( $case, [ 'rule', 'membership', 'binding' ], true )
 	&& in_array( $group, [ 'standard', 'vip' ], true )
 	&& is_string( $evidence ) && is_string( $runtime )
 	&& dirname( $evidence ) === $runtime . DIRECTORY_SEPARATOR . 'evidence'
@@ -77,7 +77,51 @@ $process = [
 ];
 $check( $process['pid'] > 0 && ctype_digit( $process['db_connection'] ), 'Could not establish the process and database identities.' );
 
-$expectedPrice = 'vip' === $group ? '6.00' : '9.00';
+$expectedPrice = 'binding' === $case || 'standard' === $group ? '9.00' : '6.00';
+$expectedVariation = 'binding' === $case ? '18.00' : '15.00';
+if ( in_array( $action, [ 'prepare-binding', 'retire-binding' ], true ) ) {
+	$check( 'binding' === $case, 'This fixture is isolated to the binding case.' );
+	$settings = new SettingsService( Authorization::settings(...) );
+	$groups = new GroupService();
+	$rules = new RuleService( Authorization::rules(...) );
+	$view = $settings->get( $actor->ID );
+	$subject = $groups->get( $actor->ID, $shopperId );
+	$usd2 = [ 'currency' => 'USD', 'decimals' => 2 ];
+	$check( ! $view['observation_pending'] && $usd2 === $view['current_binding'] && ! $subject['pending'],
+		'Reconcile the binding or membership before preparing or retiring a fixture.' );
+	if ( 'prepare-binding' === $action ) {
+		$check( ! $view['enabled_requested'] && [] === $rules->snapshot()['rules'] && 'none' === $subject['group'],
+			'Expected an idle lane and a retired synthetic shopper.' );
+		$label = 'Binding authority race ' . basename( $evidence );
+		$write( 'fixture-intent', [ 'label' => $label, 'shopper_id' => $shopperId ] );
+		if ( $view['review_required'] ) {
+			$settings->update( $actor->ID, $view['epoch'], wp_generate_uuid4(), $view['revision'], [ 'acknowledge_binding' => $usd2 ] );
+		}
+		$groups->assign( $actor->ID, $shopperId, $subject['epoch'], wp_generate_uuid4(), $subject['token'], $group );
+		$rule = $rules->create( $actor->ID, $view['epoch'], wp_generate_uuid4(), [
+			'label' => $label, 'status' => 'active', 'priority' => 32767, 'groups' => [ $group ],
+			'target' => [ 'type' => 'product', 'ids' => [ (string) wc_get_product_id_by_sku( 'p0b-simple' ) ] ],
+			'mode' => 'flat', 'allow_zero' => false,
+			'tiers' => [ [ 'min_qty' => 1, 'kind' => 'percent', 'value' => '25' ] ],
+		] );
+		$write( 'fixture-owned', [ 'id' => $rule['id'], 'version' => $rule['version'], 'label' => $label, 'subject_revision' => $groups->get( $actor->ID, $shopperId )['revision'] ] );
+		$current = $settings->get( $actor->ID );
+		$settings->update( $actor->ID, $current['epoch'], wp_generate_uuid4(), $current['revision'], [ 'enabled' => true ] );
+		return;
+	}
+	$owned = $read( 'fixture-owned' );
+	$rule = $rules->get( $actor->ID, $owned['id'] )['rule'];
+	$check( $rule['body']['label'] === $owned['label'] && 'active' === $rule['body']['status']
+		&& $rule['version'] === $owned['version'] && $group === $subject['group']
+		&& $owned['subject_revision'] === $subject['revision'], 'Inspect changed fixture ownership before retiring.' );
+	if ( $view['enabled_requested'] ) {
+		$settings->update( $actor->ID, $view['epoch'], wp_generate_uuid4(), $view['revision'], [ 'enabled' => false ] );
+	}
+	$rules->archive( $actor->ID, $view['epoch'], wp_generate_uuid4(), $owned['id'], $owned['version'] );
+	$groups->assign( $actor->ID, $shopperId, $subject['epoch'], wp_generate_uuid4(), $subject['token'], 'none' );
+	$write( 'fixture-retired', [ 'archived_rule' => $owned['id'], 'membership' => 'none' ] );
+	return;
+}
 if ( 'worker' === $action ) {
 	wp_set_current_user( $shopperId );
 	add_filter( 'woocommerce_session_handler', static fn () => TradeMatrix_Authority_Race_Session::class );
@@ -96,11 +140,11 @@ if ( 'worker' === $action ) {
 		wc_format_decimal( WC()->cart->get_cart_item( $variationKey )['data']->get_price( 'edit' ), 2 ),
 	];
 	$authority = ( new Shopper() )->read( true );
-	$check( $group === $authority['group'] && [ $expectedPrice, '15.00' ] === $prices(), 'The initial wholesale cart was not established.' );
+	$check( $group === $authority['group'] && [ $expectedPrice, $expectedVariation ] === $prices(), 'The initial wholesale cart was not established.' );
 
 	$reads = 0;
 	$resumed = false;
-	$barrier = static function ( string $currency ) use ( &$reads, &$resumed, $process, $authority, $prices, $expectedPrice, $write, $read, $evidence, $check ): string {
+	$barrier = static function ( string $currency ) use ( &$reads, &$resumed, $process, $authority, $prices, $expectedPrice, $expectedVariation, $write, $read, $evidence, $check ): string {
 		$stack = debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS, 12 );
 		foreach ( $stack as $frame ) {
 			if ( Shopper::class === ( $frame['class'] ?? null ) && 'read' === $frame['function'] ) {
@@ -111,7 +155,7 @@ if ( 'worker' === $action ) {
 		if ( 2 !== $reads || $resumed ) {
 			return $currency;
 		}
-		$check( 'USD' === $currency && [ $expectedPrice, '15.00' ] === $prices(), 'The final-authority barrier did not retain both previously adjusted lines.' );
+		$check( 'USD' === $currency && [ $expectedPrice, $expectedVariation ] === $prices(), 'The final-authority barrier did not retain the previously priced cart.' );
 		$write( 'ready', $process + [ 'pricing_revision' => $authority['revision'], 'subject_revision' => $authority['subject'] ] );
 		$deadline = microtime( true ) + 20;
 		do {
@@ -154,6 +198,36 @@ $rules = new RuleService( Authorization::rules(...) );
 $groups = new GroupService();
 $settings = new SettingsService( Authorization::settings(...) );
 $view = $settings->get( $actor->ID );
+if ( 'binding' === $case ) {
+	$usd2 = [ 'currency' => 'USD', 'decimals' => 2 ];
+	$usd3 = [ 'currency' => 'USD', 'decimals' => 3 ];
+	$held = static fn ( array $state ): bool => ! $state['enabled'] && ! $state['enabled_requested']
+		&& $state['review_required'] && ! $state['observation_pending'];
+	if ( 'mutate' === $action ) {
+		$check( $view['enabled'] && ! $view['review_required'] && ! $view['observation_pending']
+			&& $usd2 === $view['current_binding'] && $view['revision'] === $ready['pricing_revision']
+			&& $ready['pid'] !== $process['pid'] && $ready['db_connection'] !== $process['db_connection'],
+			'Expected the independently verified enabled USD/2 fixture.' );
+		$write( 'mutation-intent', $process + [ 'case' => $case, 'version' => $view['revision'] ] );
+		wp_set_current_user( $actor->ID );
+		$check( update_option( 'woocommerce_price_num_decimals', 3 ), 'Could not persist the native precision transition.' );
+		$next = $settings->get( $actor->ID );
+		$check( $held( $next ) && $usd2 === $next['binding'] && $usd3 === $next['current_binding']
+			&& (int) $next['revision'] === (int) $view['revision'] + 2, 'The observer did not durably disarm changed pricing.' );
+		$write( 'mutated', $process + [ 'case' => $case, 'version' => $next['revision'] ] );
+		return;
+	}
+	$changed = $read( 'mutated' );
+	$check( $case === $changed['case'] && $view['revision'] === $changed['version'] && $held( $view )
+		&& $usd2 === $view['binding'] && $usd3 === $view['current_binding'], 'Inspect the intervening binding state before restoring.' );
+	wp_set_current_user( $actor->ID );
+	$check( update_option( 'woocommerce_price_num_decimals', 2 ), 'Could not restore native fixture precision.' );
+	$next = $settings->get( $actor->ID );
+	$check( $held( $next ) && $usd2 === $next['binding'] && $usd2 === $next['current_binding']
+		&& (int) $next['revision'] === (int) $view['revision'] + 2, 'The restoration did not retain durable review and disabled pricing.' );
+	$write( 'restored', $process + [ 'case' => $case, 'fixture_restored' => true, 'revision' => $next['revision'], 'review_required' => true ] );
+	return;
+}
 $check( $view['enabled'] && ! $view['review_required'] && ! $view['observation_pending']
 	&& [ 'currency' => 'USD', 'decimals' => 2 ] === $view['current_binding'],
 	'Expected the enabled, reviewed USD/2 preview.' );

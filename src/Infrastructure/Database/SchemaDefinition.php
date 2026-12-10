@@ -77,6 +77,27 @@ final class SchemaDefinition {
 			'created_at'     => 'DATETIME(6) NOT NULL',
 			'completed_at'   => 'DATETIME(6) NULL',
 		),
+		'checkout_owner' => [
+			'owner_digest' => 'BINARY(32) NOT NULL',
+			'active_fence' => 'BINARY(32) NULL',
+		],
+		'checkout_quote' => [
+			'quote_digest'    => 'BINARY(32) NOT NULL',
+			'owner_digest'    => 'BINARY(32) NOT NULL',
+			'epoch'           => 'BINARY(16) NOT NULL',
+			'channel'         => 'VARCHAR(7) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',
+			'revision'        => 'BIGINT UNSIGNED NOT NULL',
+			'claim_revision'  => 'BIGINT UNSIGNED NULL',
+			'shopper_id'      => 'BIGINT UNSIGNED NOT NULL',
+			'shopper_revision' => 'BIGINT UNSIGNED NOT NULL',
+			'shopper_roles_digest' => 'BINARY(32) NOT NULL',
+			'material_digest' => 'BINARY(32) NOT NULL',
+			'cart_digest'     => 'BINARY(32) NOT NULL',
+			'expires_at'      => 'BIGINT UNSIGNED NOT NULL',
+			'state'           => 'VARCHAR(24) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',
+			'fence'           => 'BINARY(32) NULL',
+			'order_id'        => 'BIGINT UNSIGNED NULL',
+		],
 	);
 
 	public const INDEXES = array(
@@ -109,7 +130,22 @@ final class SchemaDefinition {
 			'subject_outcome' => array( 'subject_id', 'outcome' ),
 			'retention'       => array( 'completed_at' ),
 		),
+		'checkout_owner' => [
+			'PRIMARY'      => [ 'owner_digest' ],
+			'active_fence' => [ 'active_fence' ],
+		],
+		'checkout_quote' => [
+			'PRIMARY'    => [ 'quote_digest' ],
+			'fence'      => [ 'fence' ],
+			'order_id'   => [ 'order_id' ],
+			'owner_live' => [ 'owner_digest', 'epoch', 'channel', 'state', 'expires_at' ],
+		],
 	);
+
+	public const UNIQUE_INDEXES = [
+		'checkout_owner' => [ 'active_fence' ],
+		'checkout_quote' => [ 'fence', 'order_id' ],
+	];
 
 	// MariaDB renders CHECK expressions using the normal AND-before-OR precedence.
 	public const CHECKS = array(
@@ -146,9 +182,21 @@ final class SchemaDefinition {
 			'tmx_group_audit_values'     => 'actor_id >= 1 AND subject_id >= 1 AND from_mask BETWEEN 0 AND 3 AND desired_group IN (0,1,2)',
 			'tmx_group_audit_completion' => 'outcome = 0 AND completed_at IS NULL OR outcome IN (1,2) AND completed_at IS NOT NULL',
 		),
+		'checkout_owner' => [],
+		'checkout_quote' => [
+			'tmx_checkout_quote_values' => "channel IN ('classic','blocks') AND revision >= 1 AND expires_at >= 1 AND shopper_id >= 1 AND shopper_revision >= 1",
+			'tmx_checkout_quote_shape'  => "state = 'presented' AND fence IS NULL AND order_id IS NULL AND claim_revision IS NULL OR state = 'claimed' AND fence IS NOT NULL AND order_id IS NULL AND claim_revision IS NOT NULL AND claim_revision >= 1 OR state IN ('order_bound','payment_may_have_started') AND fence IS NOT NULL AND order_id IS NOT NULL AND order_id >= 1 AND claim_revision IS NOT NULL AND claim_revision >= 1",
+		],
 	);
 
 	public const RULE_CHILDREN = array( 'rule_groups', 'rule_targets', 'rule_tiers' );
+
+	public static function foreignKey( string $key ): ?array {
+		if ( in_array( $key, self::RULE_CHILDREN, true ) ) {
+			return [ 'rule_id', 'rules', 'id' ];
+		}
+		return 'checkout_quote' === $key ? [ 'owner_digest', 'checkout_owner', 'owner_digest' ] : null;
+	}
 
 	public static function foreignKeyName( Tables $tables, string $key ): string {
 		return 'tmx_fk_' . substr( hash( 'sha256', $tables->raw( $key ) ), 0, 24 );
@@ -161,15 +209,18 @@ final class SchemaDefinition {
 			$parts[] = Tables::quote( $column ) . ' ' . $definition;
 		}
 		foreach ( self::INDEXES[ $key ] as $name => $columns ) {
-			$index   = $name === 'PRIMARY' ? 'PRIMARY KEY' : 'KEY ' . Tables::quote( $name );
+			$unique  = in_array( $name, self::UNIQUE_INDEXES[ $key ] ?? [], true );
+			$index   = $name === 'PRIMARY' ? 'PRIMARY KEY' : ( $unique ? 'UNIQUE KEY ' : 'KEY ' ) . Tables::quote( $name );
 			$parts[] = $index . ' (' . implode( ',', array_map( Tables::quote( ... ), $columns ) ) . ')';
 		}
 		foreach ( self::CHECKS[ $key ] as $name => $expression ) {
 			$parts[] = 'CONSTRAINT ' . Tables::quote( $name ) . ' CHECK (' . $expression . ')';
 		}
-		if ( in_array( $key, self::RULE_CHILDREN, true ) ) {
+		$foreign = self::foreignKey( $key );
+		if ( null !== $foreign ) {
+			[ $column, $parent, $reference ] = $foreign;
 			$parts[] = 'CONSTRAINT ' . Tables::quote( self::foreignKeyName( $tables, $key ) )
-				. ' FOREIGN KEY (rule_id) REFERENCES ' . $tables->name( 'rules' ) . ' (id)'
+				. ' FOREIGN KEY (' . Tables::quote( $column ) . ') REFERENCES ' . $tables->name( $parent ) . ' (' . Tables::quote( $reference ) . ')'
 				. ' ON DELETE RESTRICT ON UPDATE RESTRICT';
 		}
 

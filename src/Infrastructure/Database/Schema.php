@@ -8,7 +8,7 @@ use SabbirTechLabs\TradeMatrix\Domain\RuleDefinition;
 
 final class Schema {
 
-	public const VERSION       = 2;
+	public const VERSION       = 3;
 	private const OWNER_OPTION = 'tmx_schema_owner_v1';
 
 	public function __construct(
@@ -53,11 +53,11 @@ final class Schema {
 					$this->db->execute( SchemaDefinition::create( $this->tables, 'config' ) );
 				}
 
-				$physicalVersion = $inspection->hasBindingObservationColumn() ? self::VERSION : 1;
-				$inspection->assertTables( array( 'config' ), $physicalVersion );
+				$bindingVersion = $inspection->hasBindingObservationColumn() ? 2 : 1;
+				$inspection->assertTables( array( 'config' ), $bindingVersion );
 				$config = $this->config();
 				if ( $config === null ) {
-					if ( $physicalVersion !== self::VERSION || count( $found ) > ( isset( $found['config'] ) ? 1 : 0 ) ) {
+					if ( 2 !== $bindingVersion || count( $found ) > ( isset( $found['config'] ) ? 1 : 0 ) ) {
 						throw new SchemaException( 'Existing TradeMatrix data has no configuration row.' );
 					}
 					$this->db->execute(
@@ -71,33 +71,49 @@ final class Schema {
 
 				$version = (int) ( $config['schema_version'] ?? 0 );
 				$state   = (int) ( $config['schema_state'] ?? -1 );
-				if ( ! in_array( $version, array( 1, self::VERSION ), true ) || ! in_array( $state, array( 0, 1 ), true )
+				$review  = (int) ( $config['review_required'] ?? 0 );
+				if ( ! in_array( $version, array( 1, 2, self::VERSION ), true ) || ! in_array( $state, array( 0, 1 ), true )
 					|| ( 0 === $state && 0 !== (int) $config['enabled'] )
-					|| ( $physicalVersion !== $version && ( 1 !== $version || 0 !== $state || 1 !== (int) $config['review_required'] ) )
+					|| ( 1 === $bindingVersion && 1 !== $version )
+					|| ( 2 === $bindingVersion && 1 === $version && ( 0 !== $state || 1 !== $review ) )
+					|| ( self::VERSION === $version && 0 === $state && 0 !== $review )
 				) {
 					throw new SchemaException( 'The TradeMatrix migration state requires recovery.' );
 				}
 
-				// A ready installation must have all tables. Only an interrupted first install may create missing tables.
-				if ( 1 === $state || $physicalVersion !== $version ) {
-					$inspection->assertTables( Tables::KEYS, $physicalVersion );
-				} else {
-					foreach ( array_slice( Tables::KEYS, 1 ) as $key ) {
-						if ( ! isset( $found[ $key ] ) ) {
-							$this->db->execute( SchemaDefinition::create( $this->tables, $key ) );
-						}
-					}
-					$inspection->assertTables( Tables::KEYS, $physicalVersion );
-				}
-
-				if ( 1 === $version ) {
-					$this->upgradeBindingObservation( $physicalVersion );
-				} elseif ( 1 === $state ) {
+				if ( self::VERSION === $version && 1 === $state ) {
+					$inspection->assertTables( Tables::KEYS );
 					// Inactive WordPress requests cannot be observed. Every true reactivation requires a new review.
 					$this->disarm( self::VERSION, false );
 					return;
 				}
 
+				$checkoutFound = array_intersect( Tables::CHECKOUT_KEYS, array_keys( $found ) );
+				$checkoutResume = 0 === $state && ( 2 === $version || ( 1 === $version && 2 === $bindingVersion ) ) && 1 === $review;
+				if ( $checkoutFound && ! $checkoutResume && ( self::VERSION !== $version || 0 !== $review ) ) {
+					throw new SchemaException( 'A TradeMatrix checkout table name is already in use.' );
+				}
+				if ( $checkoutFound ) {
+					$inspection->assertTables( $checkoutFound );
+					foreach ( $checkoutFound as $key ) {
+						if ( null !== $this->db->row( 'SELECT 1 FROM ' . $this->tables->name( $key ) . ' LIMIT 1' ) ) {
+							throw new SchemaException( 'Checkout data already exists in an unfinished migration.' );
+						}
+					}
+				}
+
+				// Existing ready installations and interrupted upgrades cannot recreate missing foundation tables.
+				if ( 0 === $state && 0 === $review ) {
+					$this->createMissing( Tables::V2_KEYS, $found );
+				}
+				$inspection->assertTables( Tables::V2_KEYS, $bindingVersion );
+
+				if ( 1 === $version ) {
+					$this->upgradeBindingObservation( $bindingVersion );
+				} elseif ( 2 === $version ) {
+					$this->disarm( 2, true );
+				}
+				$this->createMissing( Tables::CHECKOUT_KEYS, $found );
 				$inspection->assertTables( Tables::KEYS );
 				if ( ! $this->db->ownsLock( $lock ) ) {
 					throw new SchemaException( 'The TradeMatrix migration lock could not be verified.' );
@@ -113,6 +129,14 @@ final class Schema {
 				}
 			}
 		);
+	}
+
+	private function createMissing( array $keys, array $found ): void {
+		foreach ( $keys as $key ) {
+			if ( 'config' !== $key && ! isset( $found[ $key ] ) ) {
+				$this->db->execute( SchemaDefinition::create( $this->tables, $key ) );
+			}
+		}
 	}
 
 	public function assertReady(): void {

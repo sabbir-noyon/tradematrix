@@ -6,7 +6,7 @@ namespace SabbirTechLabs\TradeMatrix\Infrastructure\Database;
 
 final class Tables {
 
-	public const KEYS = array(
+	public const V2_KEYS = array(
 		'config',
 		'rules',
 		'rule_groups',
@@ -17,13 +17,16 @@ final class Tables {
 		'group_audit',
 	);
 
+	public const CHECKOUT_KEYS = array( 'checkout_owner', 'checkout_quote' );
+	public const KEYS = [ ...self::V2_KEYS, ...self::CHECKOUT_KEYS ];
+
 	public function __construct(
 		private readonly string $prefix,
 		private readonly string $collation = 'utf8mb4_unicode_ci'
 	) {
 		if (
 			! preg_match( '/\A[A-Za-z0-9_]+\z/', $prefix )
-			|| strlen( $prefix . 'tmx_rule_targets' ) > 64
+			|| strlen( $prefix . 'tmx_checkout_owner' ) > 64
 			|| ! preg_match( '/\Autf8mb4_[a-z0-9_]+\z/', $collation )
 		) {
 			throw new SchemaException( 'The site table prefix or collation is unsupported.' );

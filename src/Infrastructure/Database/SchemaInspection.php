@@ -137,8 +137,9 @@ final class SchemaInspection {
 		$actual = array();
 		foreach ( $indexes as $index ) {
 			$name = $index['index_name'];
+			$unique = 'PRIMARY' === $name || in_array( $name, SchemaDefinition::UNIQUE_INDEXES[ $key ] ?? [], true );
 			if (
-				( (int) $index['non_unique'] === 0 ) !== ( $name === 'PRIMARY' ) || $index['sub_part'] !== null
+				( (int) $index['non_unique'] === 0 ) !== $unique || $index['sub_part'] !== null
 				|| $index['index_type'] !== 'BTREE' || $index['column_order'] !== 'A'
 			) {
 				return false;
@@ -178,18 +179,20 @@ final class SchemaInspection {
 	}
 
 	private function referencesMatch( string $key, array $references ): bool {
-		if ( ! in_array( $key, SchemaDefinition::RULE_CHILDREN, true ) ) {
+		$foreign = SchemaDefinition::foreignKey( $key );
+		if ( null === $foreign ) {
 			return $references === array();
 		}
 		if ( count( $references ) !== 1 ) {
 			return false;
 		}
 		$reference = $references[0];
+		[ $column, $parent, $referencedColumn ] = $foreign;
 
 		return $reference['constraint_name'] === SchemaDefinition::foreignKeyName( $this->tables, $key )
-			&& $reference['column_name'] === 'rule_id'
-			&& $reference['reference_table'] === $this->names['rules']
-			&& $reference['reference_column'] === 'id'
+			&& $reference['column_name'] === $column
+			&& $reference['reference_table'] === $this->names[ $parent ]
+			&& $reference['reference_column'] === $referencedColumn
 			&& (int) $reference['same_database'] === 1
 			&& $reference['update_rule'] === 'RESTRICT'
 			&& $reference['delete_rule'] === 'RESTRICT';

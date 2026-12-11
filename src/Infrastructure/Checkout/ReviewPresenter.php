@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 namespace SabbirTechLabs\TradeMatrix\Infrastructure\Checkout;
 
+use Automattic\WooCommerce\StoreApi\Schemas\V1\CartSchema;
 use SabbirTechLabs\TradeMatrix\Domain\Checkout\QuoteReference;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Cart\CartPricing;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Connection;
@@ -19,6 +20,36 @@ use WC_Cart;
 final class ReviewPresenter {
 
 	public function __construct( private readonly CartPricing $pricing ) {}
+
+	/** Enable presentation only in an explicitly opted-in loopback preview. */
+	public function register(): void {
+		if ( ! CartPricing::previewEnabled() || ! defined( 'TRADEMATRIX_LOCAL_REVIEW_PRESENTATION' ) || true !== TRADEMATRIX_LOCAL_REVIEW_PRESENTATION ) {
+			return;
+		}
+		add_action( 'woocommerce_review_order_after_order_total', $this->classic(...) );
+		if ( did_action( 'woocommerce_blocks_loaded' ) ) {
+			$this->registerBlocks();
+		} else {
+			add_action( 'woocommerce_blocks_loaded', $this->registerBlocks(...) );
+		}
+	}
+
+	public function registerBlocks(): void {
+		if ( ! function_exists( 'woocommerce_store_api_register_endpoint_data' ) ) {
+			return;
+		}
+		woocommerce_store_api_register_endpoint_data(
+			[
+				'endpoint'        => CartSchema::IDENTIFIER,
+				'namespace'       => ReviewTransport::BLOCKS_NAMESPACE,
+				'data_callback'   => $this->blocks(...),
+				'schema_callback' => static fn (): array => [
+					ReviewTransport::BLOCKS_FIELD => [ 'type' => 'string', 'readonly' => true ],
+				],
+				'schema_type'     => ARRAY_A,
+			]
+		);
+	}
 
 	/** Callback for the native Classic review order table footer. */
 	public function classic(): void {

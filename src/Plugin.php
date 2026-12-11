@@ -9,6 +9,7 @@ use SabbirTechLabs\TradeMatrix\Application\Security\Roles;
 use SabbirTechLabs\TradeMatrix\Admin\Commands;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Cart\CartPricing;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Cart\CheckoutGuard;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Checkout\ReviewPresenter;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Connection;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Schema;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Tables;
@@ -64,6 +65,7 @@ final class Plugin {
 		$cartPricing = new CartPricing();
 		if ( CartPricing::previewEnabled() ) {
 			$cartPricing->register();
+			( new ReviewPresenter( $cartPricing ) )->register();
 		}
 		( new CheckoutGuard( $cartPricing->affected(...) ) )->register();
 		if ( defined( 'WP_CLI' ) && WP_CLI && class_exists( Commands::class ) ) {

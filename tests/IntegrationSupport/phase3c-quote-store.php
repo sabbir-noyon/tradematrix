@@ -12,6 +12,7 @@ use SabbirTechLabs\TradeMatrix\Application\Rules\SettingsService;
 use SabbirTechLabs\TradeMatrix\Application\Security\Authorization;
 use SabbirTechLabs\TradeMatrix\Application\Security\GroupService;
 use SabbirTechLabs\TradeMatrix\Domain\Checkout\AttemptOutcome;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Checkout\QuoteCapacityExhausted;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Checkout\QuoteStore;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Connection;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Schema;
@@ -92,7 +93,22 @@ try {
 	for ( $i = 1; $i < 5; ++$i ) {
 		$store->issue( $owner, $epoch, 'classic', $revision, $cart, $material, $shopper );
 	}
-	$deny( static fn () => $store->issue( $owner, $epoch, 'classic', $revision, $cart, $material, $shopper ), 'The reviewed quote limit was reached.' );
+	$beforeReuse = $db->rows( "SELECT * FROM {$quoteTable} WHERE owner_digest=? ORDER BY quote_digest", [ $owner ] );
+	try {
+		$store->issue( $owner, $epoch, 'classic', $revision, $cart, $material, $shopper );
+		throw new RuntimeException( 'Sixth live quote acquired capacity.' );
+	} catch ( QuoteCapacityExhausted $expected ) {
+		$check( 'The reviewed quote limit was reached.' === $expected->getMessage(), 'Unexpected quote capacity outcome.' );
+	}
+	for ( $i = 0; $i < 7; ++$i ) {
+		$check( $store->reuse( $classic, $owner, $epoch, 'classic', $revision, $cart, $material, $shopper ), 'A repeated equivalent review could not reuse its current reference.' );
+	}
+	$check( $store->reuse( $blocks, $owner, $epoch, 'blocks', $revision, $cart, $material, $shopper ), 'Classic capacity affected Blocks reuse.' );
+	$check( ! $store->reuse( $classic, $owner, $epoch, 'blocks', $revision, $cart, $material, $shopper ), 'Cross-channel reuse accepted.' );
+	$check( ! $store->reuse( $classic, random_bytes( 32 ), $epoch, 'classic', $revision, $cart, $material, $shopper ), 'Wrong owner reuse accepted.' );
+	$check( ! $store->reuse( $classic, $owner, $epoch, 'classic', $revision, random_bytes( 32 ), $material, $shopper ), 'Wrong cart reuse accepted.' );
+	$check( ! $store->reuse( $classic, $owner, $epoch, 'classic', $revision, $cart, random_bytes( 32 ), $shopper ), 'Wrong material reuse accepted.' );
+	$check( $beforeReuse === $db->rows( "SELECT * FROM {$quoteTable} WHERE owner_digest=? ORDER BY quote_digest", [ $owner ] ), 'Reuse changed quote rows, capacity or expiration.' );
 	$deny( static fn () => $store->claim( $classic, $owner, $epoch, 'blocks', $revision, $cart, $material, $shopper ), $authorityDenial );
 	$deny( static fn () => $store->claim( $classic, $owner, $epoch, 'classic', $revision, random_bytes( 32 ), $material, $shopper ), $authorityDenial );
 	$deny( static fn () => $store->claim( $classic, $owner, $epoch, 'classic', $revision, $cart, random_bytes( 32 ), $shopper ), $authorityDenial );
@@ -131,6 +147,8 @@ try {
 	$blocks = $store->issue( $claimOwner, $epoch, 'blocks', $revision, $cart, $material, $shopper );
 	$fence = $store->claim( $classic, $claimOwner, $epoch, 'classic', $revision, $cart, $material, $shopper );
 	$check( strlen( $fence ) === 32, 'Invalid fence length.' );
+	$check( ! $store->reuse( $classic, $claimOwner, $epoch, 'classic', $revision, $cart, $material, $shopper ), 'A claimed quote became reusable.' );
+	$check( ! $store->reuse( $blocks, $claimOwner, $epoch, 'blocks', $revision, $cart, $material, $shopper ), 'An active checkout owner acquired a review reference.' );
 	$deny( static fn () => $store->claim( $classic, $claimOwner, $epoch, 'classic', $revision, $cart, $material, $shopper ), $authorityDenial );
 	$deny( static fn () => $store->claim( $blocks, $claimOwner, $epoch, 'blocks', $revision, $cart, $material, $shopper ), $authorityDenial );
 	$order = wc_create_order( [ 'status' => 'checkout-draft', 'customer_id' => $shopperId, 'created_via' => 'tmx-quote-store-probe' ] );
@@ -167,6 +185,7 @@ try {
 		&& (int) $expiry['expires_at'] <= (int) $afterIssue['ts'] + 900, 'Unexpected native quote lifetime.' );
 	$check( 1 === $db->execute( "UPDATE {$quoteTable} SET expires_at=UNIX_TIMESTAMP()-1 WHERE quote_digest=? AND owner_digest=? AND state='presented' AND fence IS NULL",
 		[ $expiring->digest(), $expiryOwner ] ), 'Could not age the owned unclaimed fixture.' );
+	$check( ! $store->reuse( $expiring, $expiryOwner, $epoch, 'classic', $revision, $cart, $material, $shopper ), 'An expired quote was reusable.' );
 	$deny( static fn () => $store->claim( $expiring, $expiryOwner, $epoch, 'classic', $revision, $cart, $material, $shopper ), $authorityDenial );
 	$oldEpochQuote = $store->issue( $expiryOwner, $epoch, 'classic', $revision, $cart, $material, $shopper );
 	$check( null === $db->row( "SELECT 1 FROM {$quoteTable} WHERE quote_digest=?", [ $expiring->digest() ] ), 'Expired unclaimed fixture was not cleaned up.' );
@@ -179,6 +198,7 @@ try {
 	wp_set_current_user( $shopperId );
 	$rebased = ( new Shopper() )->read( true );
 	$newEpoch = hex2bin( $rebased['epoch'] );
+	$check( ! $store->reuse( $oldEpochQuote, $expiryOwner, $newEpoch, 'classic', $rebased['revision'], $cart, $material, $rebased ), 'An old-epoch quote was reusable.' );
 	$deny( static fn () => $store->claim( $oldEpochQuote, $expiryOwner, $newEpoch, 'classic', $rebased['revision'], $cart, $material, $rebased ), $authorityDenial );
 	$check( $row === $db->row( "SELECT state, order_id, claim_revision FROM {$quoteTable} WHERE quote_digest=?", [ $classic->digest() ] ), 'Payment marker changed across restore epoch.' );
 } finally {
@@ -197,6 +217,7 @@ echo wp_json_encode( [
 	'schema' => DB_NAME,
 	'checkout_draft' => $orderId,
 	'five_quote_limit' => true,
+	'read_only_exact_quote_reuse' => true,
 	'material_cart_and_channel_denial' => true,
 	'pinned_binding_denial' => true,
 	'pending_membership_denial' => true,

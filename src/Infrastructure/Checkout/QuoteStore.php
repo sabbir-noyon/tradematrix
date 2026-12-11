@@ -51,8 +51,11 @@ final class QuoteStore {
 					"SELECT COUNT(*) AS live FROM {$this->quotes} WHERE owner_digest = ? AND epoch = ? AND channel = ? AND state = 'presented' AND expires_at > UNIX_TIMESTAMP()",
 					[ $owner, $epoch, $channel ]
 				);
-				if ( null === $count || (int) $count['live'] >= 5 ) {
-					throw new UnexpectedValueException( 'The reviewed quote limit was reached.' );
+				if ( null === $count ) {
+					throw new UnexpectedValueException( 'The reviewed quote count is unavailable.' );
+				}
+				if ( (int) $count['live'] >= 5 ) {
+					throw new QuoteCapacityExhausted( 'The reviewed quote limit was reached.' );
 				}
 				$this->changed( $this->db->execute(
 					"INSERT INTO {$this->quotes} (quote_digest, owner_digest, epoch, channel, revision, cart_digest, material_digest, shopper_id, shopper_revision, shopper_roles_digest, expires_at, state)
@@ -62,6 +65,31 @@ final class QuoteStore {
 			}
 		);
 		return $quote;
+	}
+
+	/** Check a client-held reference without renewing its lifetime or consuming it. */
+	public function reuse( QuoteReference $quote, string $owner, string $epoch, string $channel, string $revision, string $cart, string $material, array $shopper ): bool {
+		self::validate( $channel, $cart, $material );
+		return $this->withAuthority(
+			$owner,
+			$epoch,
+			$revision,
+			$shopper,
+			function () use ( $quote, $owner, $epoch, $channel, $revision, $cart, $material, $shopper ): bool {
+				$ownerRow = $this->db->row( "SELECT active_fence FROM {$this->owners} WHERE owner_digest = ? FOR UPDATE", [ $owner ] );
+				if ( null === $ownerRow || null !== $ownerRow['active_fence'] ) {
+					return false;
+				}
+				return null !== $this->db->row(
+					"SELECT 1 FROM {$this->quotes}
+					WHERE quote_digest = ? AND owner_digest = ? AND epoch = ? AND channel = ? AND revision = ?
+					AND cart_digest = ? AND material_digest = ? AND shopper_id = ? AND shopper_revision = ?
+					AND shopper_roles_digest = UNHEX(?) AND state = 'presented' AND fence IS NULL
+					AND expires_at > UNIX_TIMESTAMP() FOR UPDATE",
+					[ $quote->digest(), $owner, $epoch, $channel, $revision, $cart, $material, $shopper['actor'], $shopper['subject'], $shopper['roles'] ]
+				);
+			}
+		);
 	}
 
 	public function claim( QuoteReference $quote, string $owner, string $epoch, string $channel, string $revision, string $cart, string $material, array $shopper ): string {
@@ -156,7 +184,7 @@ final class QuoteStore {
 		);
 	}
 
-	private function withAuthority( string $owner, string $epoch, string $revision, array $shopper, callable $work ): void {
+	private function withAuthority( string $owner, string $epoch, string $revision, array $shopper, callable $work ): mixed {
 		if ( 32 !== strlen( $owner ) || 16 !== strlen( $epoch )
 			|| ! is_int( $shopper['actor'] ?? null ) || $shopper['actor'] <= 0
 			|| ! in_array( $shopper['group'] ?? null, [ 'standard', 'vip' ], true )
@@ -168,8 +196,8 @@ final class QuoteStore {
 		RuleDefinition::positiveId( $revision );
 		RuleDefinition::positiveId( $shopper['subject'] ?? null );
 		( new Schema( $this->db, $this->tables ) )->assertReady();
-		$this->db->transaction(
-			function () use ( $epoch, $revision, $shopper, $work ): void {
+		return $this->db->transaction(
+			function () use ( $epoch, $revision, $shopper, $work ): mixed {
 				$store  = new RuleStore( $this->db, $this->tables );
 				$config = $store->config( true );
 				if ( ! hash_equals( $config['cache_epoch'], $epoch ) || $revision !== (string) $config['pricing_revision']
@@ -181,7 +209,7 @@ final class QuoteStore {
 					throw new UnexpectedValueException( 'Checkout monetary authority changed.' );
 				}
 				$this->requireShopper( $shopper );
-				$work();
+				return $work();
 			}
 		);
 	}

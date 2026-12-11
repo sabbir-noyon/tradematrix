@@ -33,11 +33,17 @@ if ( 'worker' === ( $argv[1] ?? '' ) ) {
 	wp_set_current_user( $input['shopper'] );
 	$shopper = ( new Shopper() )->read( true );
 	$sendJson( STDOUT, [ 'pid' => getmypid(), 'connection' => $connectionId ] );
-	if ( "claim\n" !== fgets( STDIN ) ) {
+	$operation = fgets( STDIN );
+	$authority = [ QuoteReference::parse( $input['quote'] ), hex2bin( $input['owner'] ), hex2bin( $shopper['epoch'] ), $input['channel'], $shopper['revision'], hex2bin( $input['cart'] ), hex2bin( $input['material'] ), $shopper ];
+	if ( "reuse\n" === $operation ) {
+		$sendJson( STDOUT, [ 'reused' => $store->reuse( ...$authority ) ] );
+		return;
+	}
+	if ( "claim\n" !== $operation ) {
 		throw new RuntimeException( 'Unknown worker command.' );
 	}
 	try {
-		$fence = $store->claim( QuoteReference::parse( $input['quote'] ), hex2bin( $input['owner'] ), hex2bin( $shopper['epoch'] ), $input['channel'], $shopper['revision'], hex2bin( $input['cart'] ), hex2bin( $input['material'] ), $shopper );
+		$fence = $store->claim( ...$authority );
 		$sendJson( STDOUT, [ 'fence' => bin2hex( $fence ) ] );
 	} catch ( UnexpectedValueException $error ) {
 		if ( 'Checkout attempt cannot be authorized.' !== $error->getMessage() ) {
@@ -82,6 +88,8 @@ if ( null === $prior ) {
 $readPriorOwner = static fn () => $db->row( 'SELECT * FROM ' . $tables->name( 'checkout_owner' ) . ' WHERE owner_digest = ?', [ $prior['owner_digest'] ] );
 $priorOwner = $readPriorOwner();
 $winner = null;
+$reuseRace = 'reuse-claim' === ( $argv[1] ?? '' );
+$reused = null;
 try {
 	$assign( 'standard' );
 	$write( [ 'acknowledge_binding' => $state['binding'] ] );
@@ -94,7 +102,8 @@ try {
 		if ( ! is_resource( $proc ) ) {
 			throw new RuntimeException( 'Could not launch an independent worker.' );
 		}
-		$workers[] = [ $proc, $pipes, $quote ];
+		$operation = $reuseRace && 'blocks' === $channel ? 'reuse' : 'claim';
+		$workers[] = [ $proc, $pipes, $quote, $operation ];
 		$sendJson( $pipes[0], [ 'shopper' => $customer, 'quote' => $quote->value(), 'owner' => bin2hex( $owner ), 'cart' => bin2hex( $cart ), 'material' => bin2hex( $material ), 'channel' => $channel ] );
 	}
 	$ready = array_map( static fn ( array $worker ): array => $readJson( $worker[1][1] ), $workers );
@@ -105,8 +114,8 @@ try {
 	$db->transaction(
 		static function () use ( $db, $tables, $workers, $connections ): void {
 			( new RuleStore( $db, $tables ) )->config( true );
-			foreach ( $workers as [ , $pipes ] ) {
-				fwrite( $pipes[0], "claim\n" );
+			foreach ( $workers as [ , $pipes, , $operation ] ) {
+				fwrite( $pipes[0], $operation . "\n" );
 			}
 			$deadline = microtime( true ) + 10;
 			do {
@@ -125,9 +134,11 @@ try {
 		}
 	);
 	$denials = 0;
-	foreach ( $workers as [ , $pipes, $quote ] ) {
+	foreach ( $workers as [ , $pipes, $quote, $operation ] ) {
 		$result = $readJson( $pipes[1] );
-		if ( isset( $result['fence'] ) && null === $winner ) {
+		if ( 'reuse' === $operation && is_bool( $result['reused'] ?? null ) ) {
+			$reused = $result['reused'];
+		} elseif ( 'claim' === $operation && isset( $result['fence'] ) && null === $winner ) {
 			$winner = [ $quote, hex2bin( $result['fence'] ) ];
 		} elseif ( true === ( $result['denied'] ?? false ) ) {
 			++$denials;
@@ -136,8 +147,11 @@ try {
 			throw new RuntimeException( 'Unexpected claim outcome; preserve the records.' );
 		}
 	}
-	if ( null === $winner || 1 !== $denials ) {
+	if ( null === $winner || ( $reuseRace ? ! is_bool( $reused ) || 0 !== $denials : 1 !== $denials ) ) {
 		throw new RuntimeException( 'Expected one claim and one denial.' );
+	}
+	if ( $reuseRace && $store->reuse( $workers[1][2], $owner, hex2bin( $shopper['epoch'] ), 'blocks', $shopper['revision'], $cart, $material, $shopper ) ) {
+		throw new RuntimeException( 'Reuse acquired authority after the owner was claimed.' );
 	}
 } finally {
 	foreach ( $workers as [ $proc, $pipes ] ) {
@@ -159,4 +173,12 @@ try {
 if ( $prior !== $readPrior() || $priorOwner !== $readPriorOwner() || ! $read()['review_required'] || $read()['enabled_requested'] ) {
 	throw new RuntimeException( 'The prior protected attempt changed.' );
 }
-echo json_encode( [ 'workers' => $ready, 'observed_overlap' => true, 'claims' => 1, 'denials' => 1, 'prior_attempt_unchanged' => true ], JSON_THROW_ON_ERROR ), PHP_EOL;
+echo json_encode( [
+	'workers' => $ready,
+	'observed_overlap' => true,
+	'claims' => 1,
+	'denials' => $denials,
+	'concurrent_reuse_before_claim' => $reused,
+	'post_claim_reuse_denied' => $reuseRace,
+	'prior_attempt_unchanged' => true,
+], JSON_THROW_ON_ERROR ), PHP_EOL;

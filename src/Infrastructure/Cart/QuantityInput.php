@@ -22,8 +22,8 @@ final class QuantityInput {
 		// Inspect only; WooCommerce is responsible for authentication, validation and mutation.
 		// phpcs:disable WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput
 		$action = $_REQUEST['wc-ajax'] ?? '';
-		if ( isset( $_REQUEST['add-to-cart'] ) || 'add_to_cart' === $action ) {
-			$this->inspect( $_REQUEST['quantity'] ?? null, false );
+		if ( ( isset( $_REQUEST['add-to-cart'] ) || 'add_to_cart' === $action ) && array_key_exists( 'quantity', $_REQUEST ) ) {
+			$this->inspect( $_REQUEST['quantity'], false );
 		}
 		$nonce = $_REQUEST['woocommerce-cart-nonce'] ?? $_REQUEST['_wpnonce'] ?? '';
 		if ( ( ! empty( $_POST['update_cart'] ) || ! empty( $_POST['apply_coupon'] ) || ! empty( $_POST['proceed'] ) )
@@ -63,14 +63,9 @@ final class QuantityInput {
 	}
 
 	private function inspect( mixed $input, bool $zero ): void {
-		if ( null === $input ) {
-			return;
-		}
-		foreach ( is_array( $input ) ? $input : [ $input ] as $quantity ) {
-			$value = is_int( $quantity ) || is_string( $quantity ) ? (string) $quantity : '';
-			if ( ! preg_match( '/\A(?:0|[1-9][0-9]{0,4})\z/', $value ) || (int) $value > Money::MAX_QUANTITY || ( ! $zero && '0' === $value ) ) {
-				$this->unsafe = true;
-			}
+		$value = is_int( $input ) || is_string( $input ) ? (string) $input : '';
+		if ( ! preg_match( '/\A(?:0|[1-9][0-9]{0,4})\z/', $value ) || (int) $value > Money::MAX_QUANTITY || ( ! $zero && '0' === $value ) ) {
+			$this->unsafe = true;
 		}
 	}
 }

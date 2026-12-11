@@ -35,8 +35,11 @@ payable totals.
 Classic form input and matching Store API requests are inspected before
 native quantity normalization. Unsupported raw input prevents a resulting
 cart from gaining wholesale authority, even when normalization produces an
-integer. Unsupported or uncooperative extensions that bypass the observed
-request boundaries are outside preview coverage. Retained markers are
+integer. The supported writers are native Classic add and cart update forms
+and the observed Store API cart operations. Third-party calls that supply
+only an already-normalized quantity cannot attest to the original input.
+They must stay outside reviewed checkout until their write boundary has
+been verified. Retained markers are
 bounded version flags in native session state and cart lines. This includes
 the native guest-session clone, which copies cart contents but omits custom
 session keys. No rule, shopper, quote or mutable pricing object is stored in

@@ -11,6 +11,7 @@ namespace SabbirTechLabs\TradeMatrix\Infrastructure\Checkout;
 
 use InvalidArgumentException;
 use UnexpectedValueException;
+use SabbirTechLabs\TradeMatrix\Domain\Checkout\AttemptOutcome;
 use SabbirTechLabs\TradeMatrix\Domain\Checkout\QuoteReference;
 use SabbirTechLabs\TradeMatrix\Domain\RuleDefinition;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Connection;
@@ -95,6 +96,41 @@ final class QuoteStore {
 
 	public function markPaymentMayHaveStarted( QuoteReference $quote, string $owner, string $epoch, string $revision, string $fence, string $orderId, array $shopper ): void {
 		$this->advance( $quote, $owner, $epoch, $revision, $fence, $orderId, $shopper, true );
+	}
+
+	/**
+	 * Release an attempt only after independently proving its writer is drained
+	 * and no native order or payment exists. Retain the consumed quote and fence.
+	 *
+	 * @param QuoteReference $quote Original consumed quote.
+	 * @param string         $owner Stable owner digest.
+	 * @param string         $fence Exact attempt fence.
+	 * @param AttemptOutcome $outcome Independently reconciled outcome.
+	 * @param bool           $writerDrained Verified writer drainage.
+	 */
+	public function releaseBeforeOrder( QuoteReference $quote, string $owner, string $fence, AttemptOutcome $outcome, bool $writerDrained ): void {
+		if ( 32 !== strlen( $owner ) || 32 !== strlen( $fence ) || ! $outcome->permitsNewClaim( $writerDrained, false, false ) ) {
+			throw new UnexpectedValueException( 'Checkout attempt cannot be released.' );
+		}
+		( new Schema( $this->db, $this->tables ) )->assertReady();
+		$this->db->transaction(
+			function () use ( $quote, $owner, $fence ): void {
+				( new RuleStore( $this->db, $this->tables ) )->config( true );
+				$this->requireOwner( $owner, $fence );
+				$row = $this->db->row(
+					"SELECT state FROM {$this->quotes} WHERE quote_digest = ? AND owner_digest = ? AND fence = ?
+					AND state = 'claimed' AND order_id IS NULL FOR UPDATE",
+					[ $quote->digest(), $owner, $fence ]
+				);
+				if ( null === $row ) {
+					throw new UnexpectedValueException( 'Checkout attempt cannot be released.' );
+				}
+				$this->changed( $this->db->execute(
+					"UPDATE {$this->owners} SET active_fence = NULL WHERE owner_digest = ? AND active_fence = ?",
+					[ $owner, $fence ]
+				) );
+			}
+		);
 	}
 
 	private function advance( QuoteReference $quote, string $owner, string $epoch, string $revision, string $fence, string $orderId, array $shopper, bool $payment ): void {

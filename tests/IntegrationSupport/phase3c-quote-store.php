@@ -11,6 +11,7 @@ use SabbirTechLabs\TradeMatrix\Application\Cart\Shopper;
 use SabbirTechLabs\TradeMatrix\Application\Rules\SettingsService;
 use SabbirTechLabs\TradeMatrix\Application\Security\Authorization;
 use SabbirTechLabs\TradeMatrix\Application\Security\GroupService;
+use SabbirTechLabs\TradeMatrix\Domain\Checkout\AttemptOutcome;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Checkout\QuoteStore;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Connection;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Schema;
@@ -18,8 +19,11 @@ use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Tables;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Groups\Journal;
 
 if ( PHP_SAPI !== 'cli' || ! defined( 'TMX_QUOTE_OFFLINE_PROBE' ) || ! TMX_QUOTE_OFFLINE_PROBE
-	|| ! defined( 'DB_NAME' ) || DB_NAME !== 'tmxv3probecurrentda98e3a789ee' || DB_USER !== DB_NAME
-	|| DB_HOST !== '127.0.0.1:13781' || 'local' !== wp_get_environment_type() ) {
+	|| ! defined( 'DB_NAME' ) || DB_USER !== DB_NAME
+	|| ! in_array( [ DB_NAME, DB_HOST ], [
+		[ 'tmxv3probecurrentda98e3a789ee', '127.0.0.1:13781' ],
+		[ 'tmxv3probeminimumfdcbdaa3fac3', '127.0.0.1:13782' ],
+	], true ) || 'local' !== wp_get_environment_type() ) {
 	throw new RuntimeException( 'Refusing to run outside the named offline quote probe.' );
 }
 
@@ -138,6 +142,21 @@ try {
 	$deny( static fn () => $store->markPaymentMayHaveStarted( $classic, $claimOwner, $epoch, $revision, $fence, $orderId, $shopper ), $authorityDenial );
 	$row = $db->row( "SELECT state, order_id, claim_revision FROM {$quoteTable} WHERE quote_digest=?", [ $classic->digest() ] );
 	$check( 'payment_may_have_started' === $row['state'] && $orderId === (string) $row['order_id'] && $revision === (string) $row['claim_revision'], 'Missing durable fenced payment marker.' );
+
+	$releaseDenial = 'Checkout attempt cannot be released.';
+	$deny( static fn () => $store->releaseBeforeOrder( $classic, $claimOwner, $fence, AttemptOutcome::VerifiedNoOrderOrPayment, true ), $releaseDenial );
+	$recoveryOwner = random_bytes( 32 );
+	$abandoned = $store->issue( $recoveryOwner, $epoch, 'classic', $revision, $cart, $material, $shopper );
+	$oldFence = $store->claim( $abandoned, $recoveryOwner, $epoch, 'classic', $revision, $cart, $material, $shopper );
+	$deny( static fn () => $store->releaseBeforeOrder( $abandoned, $recoveryOwner, $oldFence, AttemptOutcome::Unknown, true ), $releaseDenial );
+	$deny( static fn () => $store->releaseBeforeOrder( $abandoned, $recoveryOwner, $oldFence, AttemptOutcome::VerifiedNoOrderOrPayment, false ), $releaseDenial );
+	$store->releaseBeforeOrder( $abandoned, $recoveryOwner, $oldFence, AttemptOutcome::VerifiedNoOrderOrPayment, true );
+	$deny( static fn () => $store->claim( $abandoned, $recoveryOwner, $epoch, 'classic', $revision, $cart, $material, $shopper ), $authorityDenial );
+	$fresh = $store->issue( $recoveryOwner, $epoch, 'blocks', $revision, $cart, $material, $shopper );
+	$freshFence = $store->claim( $fresh, $recoveryOwner, $epoch, 'blocks', $revision, $cart, $material, $shopper );
+	$check( $oldFence !== $freshFence, 'The new attempt reused the old fence.' );
+	$deny( static fn () => $store->bindOrder( $abandoned, $recoveryOwner, $epoch, $revision, $oldFence, $orderId, $shopper ), $authorityDenial );
+	$store->releaseBeforeOrder( $fresh, $recoveryOwner, $freshFence, AttemptOutcome::VerifiedNoOrderOrPayment, true );
 } finally {
 	wp_set_current_user( $admin->ID );
 	$change( [ 'enabled' => false ] );
@@ -161,6 +180,7 @@ echo wp_json_encode( [
 	'duplicate_and_cross_channel_claim_denial' => true,
 	'wrong_fence_denial' => true,
 	'payment_marker_cas' => true,
+	'guarded_pre_order_release' => true,
 	'prior_unresolved_preserved' => true,
 	'final_disabled_review' => true,
 ] ), PHP_EOL;

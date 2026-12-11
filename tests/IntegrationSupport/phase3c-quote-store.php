@@ -157,6 +157,30 @@ try {
 	$check( $oldFence !== $freshFence, 'The new attempt reused the old fence.' );
 	$deny( static fn () => $store->bindOrder( $abandoned, $recoveryOwner, $epoch, $revision, $oldFence, $orderId, $shopper ), $authorityDenial );
 	$store->releaseBeforeOrder( $fresh, $recoveryOwner, $freshFence, AttemptOutcome::VerifiedNoOrderOrPayment, true );
+
+	$expiryOwner = random_bytes( 32 );
+	$beforeIssue = $db->row( 'SELECT UNIX_TIMESTAMP() AS ts' );
+	$expiring = $store->issue( $expiryOwner, $epoch, 'classic', $revision, $cart, $material, $shopper );
+	$afterIssue = $db->row( 'SELECT UNIX_TIMESTAMP() AS ts' );
+	$expiry = $db->row( "SELECT expires_at FROM {$quoteTable} WHERE quote_digest=?", [ $expiring->digest() ] );
+	$check( (int) $expiry['expires_at'] >= (int) $beforeIssue['ts'] + 900
+		&& (int) $expiry['expires_at'] <= (int) $afterIssue['ts'] + 900, 'Unexpected native quote lifetime.' );
+	$check( 1 === $db->execute( "UPDATE {$quoteTable} SET expires_at=UNIX_TIMESTAMP()-1 WHERE quote_digest=? AND owner_digest=? AND state='presented' AND fence IS NULL",
+		[ $expiring->digest(), $expiryOwner ] ), 'Could not age the owned unclaimed fixture.' );
+	$deny( static fn () => $store->claim( $expiring, $expiryOwner, $epoch, 'classic', $revision, $cart, $material, $shopper ), $authorityDenial );
+	$oldEpochQuote = $store->issue( $expiryOwner, $epoch, 'classic', $revision, $cart, $material, $shopper );
+	$check( null === $db->row( "SELECT 1 FROM {$quoteTable} WHERE quote_digest=?", [ $expiring->digest() ] ), 'Expired unclaimed fixture was not cleaned up.' );
+
+	wp_set_current_user( $admin->ID );
+	$rotated = $settings->rotateEpoch( $admin->ID, $settings->get( $admin->ID )['revision'] );
+	$check( $rotated['epoch'] !== bin2hex( $epoch ) && !$rotated['enabled_requested'] && $rotated['review_required'], 'Epoch rotation did not invalidate checkout authority.' );
+	$change( [ 'acknowledge_binding' => [ 'currency' => 'USD', 'decimals' => 2 ] ] );
+	$change( [ 'enabled' => true ] );
+	wp_set_current_user( $shopperId );
+	$rebased = ( new Shopper() )->read( true );
+	$newEpoch = hex2bin( $rebased['epoch'] );
+	$deny( static fn () => $store->claim( $oldEpochQuote, $expiryOwner, $newEpoch, 'classic', $rebased['revision'], $cart, $material, $rebased ), $authorityDenial );
+	$check( $row === $db->row( "SELECT state, order_id, claim_revision FROM {$quoteTable} WHERE quote_digest=?", [ $classic->digest() ] ), 'Payment marker changed across restore epoch.' );
 } finally {
 	wp_set_current_user( $admin->ID );
 	$change( [ 'enabled' => false ] );
@@ -181,6 +205,8 @@ echo wp_json_encode( [
 	'wrong_fence_denial' => true,
 	'payment_marker_cas' => true,
 	'guarded_pre_order_release' => true,
+	'native_900_second_expiry_and_cleanup' => true,
+	'old_epoch_quote_denial' => true,
 	'prior_unresolved_preserved' => true,
 	'final_disabled_review' => true,
 ] ), PHP_EOL;

@@ -4,12 +4,14 @@
  */
 
 use SabbirTechLabs\TradeMatrix\Infrastructure\Checkout\OrderParity;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Checkout\ReviewLineIdentity;
 
 if ( ! defined( 'WP_CLI' ) || ! WP_CLI || getenv( 'TRADEMATRIX_INTEGRATION' ) !== '1'
 	|| 'local' !== wp_get_environment_type()
 	|| ! in_array( DB_NAME, [ 'tmx_current', 'tmx_minimum' ], true ) ) {
 	throw new RuntimeException( 'Use a verified isolated CLI lane.' );
 }
+require_once dirname( __DIR__, 2 ) . '/src/Infrastructure/Checkout/ReviewLineIdentity.php';
 
 $cart = new WC_Cart();
 $cart->set_cart_contents( [
@@ -42,16 +44,32 @@ $shipping = new WC_Order_Item_Shipping();
 $shipping->set_props( [ 'method_id' => 'flat_rate', 'instance_id' => 2, 'total' => '4.00', 'taxes' => [ 'total' => [] ] ] );
 $order->add_item( $shipping );
 $items = [];
-foreach ( array_reverse( $cart->get_cart_contents() ) as $line ) {
+foreach ( array_reverse( $cart->get_cart_contents() ) as $key => $line ) {
 	$item = new WC_Order_Item_Product();
 	$item->set_props( [
 		'product_id' => $line['product_id'], 'variation_id' => $line['variation_id'], 'quantity' => 1,
 		'subtotal' => $line['line_subtotal'], 'total' => $line['line_total'],
 	] );
+	ReviewLineIdentity::record( $item, $key );
 	$order->add_item( $item );
 	$items[] = $item;
 }
 $parity->assertMatches( $order, $reviewed, 2 );
+$keyed = [ 'a' => [ 15, 0, 1, '12', '11' ], 'b' => [ 16, 17, 1, '18', '8' ] ];
+ReviewLineIdentity::assertMatches( $order, $keyed, 2 );
+ReviewLineIdentity::record( $items[0], 'a' );
+ReviewLineIdentity::record( $items[1], 'b' );
+$keysRejected = false;
+try {
+	ReviewLineIdentity::assertMatches( $order, $keyed, 2 );
+} catch ( UnexpectedValueException $expected ) {
+	$keysRejected = true;
+}
+if ( ! $keysRejected ) {
+	throw new RuntimeException( 'The same payable and key set hid mismatched line ownership.' );
+}
+ReviewLineIdentity::record( $items[0], 'b' );
+ReviewLineIdentity::record( $items[1], 'a' );
 $reject = static function () use ( $parity, $order, $reviewed ): void {
 	try {
 		$parity->assertMatches( $order, $reviewed, 2 );

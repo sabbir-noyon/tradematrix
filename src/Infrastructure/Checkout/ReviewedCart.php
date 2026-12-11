@@ -22,6 +22,7 @@ final readonly class ReviewedCart {
 		private string $cartDigest,
 		private string $material,
 		private array $shopper,
+		private array $nativeLines,
 		private string $epoch,
 		private string $revision
 	) {}
@@ -37,15 +38,17 @@ final readonly class ReviewedCart {
 		}
 
 		$lines = [];
+		$nativeLines = [];
 		foreach ( $cart->get_cart_contents() as $key => $line ) {
 			$lines[ $key ] = [ $line['product_id'], $line['variation_id'], $line['quantity'] ];
+			$nativeLines[ $key ] = [ ...$lines[ $key ], $line['line_subtotal'], $line['line_total'] ];
 		}
 		ksort( $lines, SORT_STRING );
 		$cartDigest = hash( 'sha256', json_encode( [ 'tmx-cart-v1', $lines ], JSON_THROW_ON_ERROR ), true );
 		$shipping = WC()->session->get( 'chosen_shipping_methods', [] );
 		$material = ( new CartMaterials() )->digest( $cart, $decisions, $shipping, $binding['currency'], $binding['decimals'] );
 
-		return new self( $identity, $cartDigest, $identity->bindMaterial( $material ), $shopper, hex2bin( $epoch ), $revision );
+		return new self( $identity, $cartDigest, $identity->bindMaterial( $material ), $shopper, $nativeLines, hex2bin( $epoch ), $revision );
 	}
 
 	public function issue( QuoteStore $store, string $channel ): QuoteReference {
@@ -107,5 +110,6 @@ final readonly class ReviewedCart {
 			throw new UnexpectedValueException( 'The checkout order does not belong to the verified shopper.' );
 		}
 		( new OrderParity() )->assertMatches( $order, $reviewedOrder, $this->shopper['binding']['decimals'] );
+		ReviewLineIdentity::assertMatches( $order, $this->nativeLines, $this->shopper['binding']['decimals'] );
 	}
 }

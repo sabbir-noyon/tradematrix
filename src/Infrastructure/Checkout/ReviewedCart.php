@@ -1,0 +1,111 @@
+<?php
+/**
+ * Request-local checkout material bound to verified shopper authority.
+ *
+ * @package TradeMatrix
+ */
+
+declare(strict_types=1);
+
+namespace SabbirTechLabs\TradeMatrix\Infrastructure\Checkout;
+
+use UnexpectedValueException;
+use SabbirTechLabs\TradeMatrix\Domain\Checkout\NativeAmount;
+use SabbirTechLabs\TradeMatrix\Domain\Checkout\QuoteReference;
+use WC_Cart;
+use WC_Order;
+
+final readonly class ReviewedCart {
+
+	private function __construct(
+		private ReviewIdentity $identity,
+		private string $cartDigest,
+		private string $material,
+		private array $shopper,
+		private string $epoch,
+		private string $revision
+	) {}
+
+	public static function capture( WC_Cart $cart, array $decisions, array $shopper, bool $cartTokenPresent ): self {
+		$identity = ReviewIdentity::current( $cartTokenPresent );
+		$binding = $shopper['binding'] ?? null;
+		$epoch = $shopper['epoch'] ?? null;
+		$revision = $shopper['revision'] ?? null;
+		if ( ! is_array( $binding ) || ! is_string( $epoch ) || ! preg_match( '/\A[a-f0-9]{32}\z/', $epoch )
+			|| ! is_string( $revision ) || ( $shopper['actor'] ?? null ) !== get_current_user_id() ) {
+			throw new UnexpectedValueException( 'Checkout pricing authority is unavailable.' );
+		}
+
+		$lines = [];
+		foreach ( $cart->get_cart_contents() as $key => $line ) {
+			$lines[ $key ] = [ $line['product_id'], $line['variation_id'], $line['quantity'] ];
+		}
+		ksort( $lines, SORT_STRING );
+		$cartDigest = hash( 'sha256', json_encode( [ 'tmx-cart-v1', $lines ], JSON_THROW_ON_ERROR ), true );
+		$shipping = WC()->session->get( 'chosen_shipping_methods', [] );
+		$material = ( new CartMaterials() )->digest( $cart, $decisions, $shipping, $binding['currency'], $binding['decimals'] );
+
+		return new self( $identity, $cartDigest, $identity->bindMaterial( $material ), $shopper, hex2bin( $epoch ), $revision );
+	}
+
+	public function issue( QuoteStore $store, string $channel ): QuoteReference {
+		return $store->issue( $this->identity->owner, $this->epoch, $channel, $this->revision, $this->cartDigest, $this->material, $this->shopper );
+	}
+
+	public function claim( QuoteStore $store, string $channel, QuoteReference $reference ): string {
+		return $store->claim( $reference, $this->identity->owner, $this->epoch, $channel, $this->revision, $this->cartDigest, $this->material, $this->shopper );
+	}
+
+	public function assertMatchesClaim( self $claimed ): void {
+		if ( ! hash_equals( $this->identity->owner, $claimed->identity->owner )
+			|| ! hash_equals( $this->epoch, $claimed->epoch )
+			|| ! hash_equals( $this->cartDigest, $claimed->cartDigest )
+			|| ! hash_equals( $this->material, $claimed->material )
+			|| $this->revision !== $claimed->revision || $this->shopper !== $claimed->shopper ) {
+			throw new UnexpectedValueException( 'The checkout changed after it was claimed.' );
+		}
+	}
+
+	/**
+	 * Bind a persisted native order only after both cart and order reconciliation.
+	 *
+	 * @param QuoteStore     $store Durable claims.
+	 * @param QuoteReference $reference Original presented reference.
+	 * @param string         $fence Previously claimed fence.
+	 * @param self           $claimed Cart verified at the claim.
+	 * @param WC_Order       $order Native order.
+	 * @param array          $reviewedOrder Native monetary projection from the claimed cart.
+	 */
+	public function bindOrder( QuoteStore $store, QuoteReference $reference, string $fence, self $claimed, WC_Order $order, array $reviewedOrder ): void {
+		$this->assertMatchesClaim( $claimed );
+		$this->assertOrder( $order, $reviewedOrder );
+		$store->bindOrder( $reference, $this->identity->owner, $this->epoch, $this->revision, $fence, (string) $order->get_id(), $this->shopper );
+	}
+
+	/**
+	 * Persist the payment boundary only after a fresh positive-payable check.
+	 *
+	 * @param QuoteStore     $store Durable claims.
+	 * @param QuoteReference $reference Original presented reference.
+	 * @param string         $fence Previously claimed fence.
+	 * @param self           $claimed Cart verified at the claim.
+	 * @param WC_Order       $order Native order.
+	 * @param array          $reviewedOrder Native monetary projection from the claimed cart.
+	 */
+	public function markPayment( QuoteStore $store, QuoteReference $reference, string $fence, self $claimed, WC_Order $order, array $reviewedOrder ): void {
+		$this->assertMatchesClaim( $claimed );
+		$this->assertOrder( $order, $reviewedOrder );
+		$payable = NativeAmount::minor( $order->get_total( 'edit' ), $this->shopper['binding']['decimals'] );
+		if ( (int) $payable < 1 || ! $order->needs_payment() ) {
+			throw new UnexpectedValueException( 'The order is outside the payable checkout boundary.' );
+		}
+		$store->markPaymentMayHaveStarted( $reference, $this->identity->owner, $this->epoch, $this->revision, $fence, (string) $order->get_id(), $this->shopper );
+	}
+
+	private function assertOrder( WC_Order $order, array $reviewedOrder ): void {
+		if ( $order->get_id() < 1 || $order->get_customer_id( 'edit' ) !== $this->shopper['actor'] ) {
+			throw new UnexpectedValueException( 'The checkout order does not belong to the verified shopper.' );
+		}
+		( new OrderParity() )->assertMatches( $order, $reviewedOrder, $this->shopper['binding']['decimals'] );
+	}
+}

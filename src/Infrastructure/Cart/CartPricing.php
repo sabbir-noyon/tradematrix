@@ -15,6 +15,7 @@ use SabbirTechLabs\TradeMatrix\Application\Rules\RuleService;
 use SabbirTechLabs\TradeMatrix\Application\Security\Authorization;
 use SabbirTechLabs\TradeMatrix\Domain\Pricing\Money;
 use SabbirTechLabs\TradeMatrix\Domain\Pricing\PricingSnapshot;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Checkout\ReviewedCart;
 use Throwable;
 use WC_Cart;
 use WC_Data;
@@ -31,6 +32,7 @@ final class CartPricing {
 
 	private WeakMap $calculating;
 	private WeakMap $originals;
+	private WeakMap $reviewPlans;
 
 	public function __construct(
 		private readonly CartPlan $plan = new CartPlan(),
@@ -39,6 +41,15 @@ final class CartPricing {
 	) {
 		$this->calculating = new WeakMap();
 		$this->originals = new WeakMap();
+		$this->reviewPlans = new WeakMap();
+	}
+
+	public function reviewedCart( WC_Cart $cart ): ReviewedCart {
+		$plan = $this->reviewPlans[ $cart ] ?? null;
+		if ( null === $plan ) {
+			throw new \UnexpectedValueException( 'The cart has no current wholesale review.' );
+		}
+		return ReviewedCart::capture( $cart, $plan['decisions'], $plan['shopper'], $this->input->usesToken() );
 	}
 
 	public static function previewEnabled(): bool {
@@ -102,6 +113,7 @@ final class CartPricing {
 		}
 
 		$this->calculating[ $cart ] = true;
+		unset( $this->reviewPlans[ $cart ] );
 		try {
 			$this->price( $cart );
 		} catch ( Throwable $error ) {
@@ -190,6 +202,9 @@ final class CartPricing {
 			unset( $this->originals[ $cart ] );
 		}
 		$cart->set_cart_contents( $hold || $prior || $originals ? self::mark( $replacement, self::EXPOSED ) : $replacement );
+		if ( ! $hold && $originals ) {
+			$this->reviewPlans[ $cart ] = [ 'decisions' => $decisions, 'shopper' => $shopper ];
+		}
 	}
 
 	private function restoreOriginals( WC_Cart $cart ): void {

@@ -55,6 +55,10 @@ final readonly class ReviewedCart {
 		return $store->issue( $this->identity->owner, $this->epoch, $channel, $this->revision, $this->cartDigest, $this->material, $this->shopper );
 	}
 
+	public function reuse( QuoteStore $store, string $channel, QuoteReference $reference ): bool {
+		return $store->reuse( $reference, $this->identity->owner, $this->epoch, $channel, $this->revision, $this->cartDigest, $this->material, $this->shopper );
+	}
+
 	public function claim( QuoteStore $store, string $channel, QuoteReference $reference ): string {
 		return $store->claim( $reference, $this->identity->owner, $this->epoch, $channel, $this->revision, $this->cartDigest, $this->material, $this->shopper );
 	}

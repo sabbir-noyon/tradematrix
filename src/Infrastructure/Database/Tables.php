@@ -17,8 +17,10 @@ final class Tables {
 		'group_audit',
 	);
 
-	public const CHECKOUT_KEYS = array( 'checkout_owner', 'checkout_quote' );
-	public const KEYS = [ ...self::V2_KEYS, ...self::CHECKOUT_KEYS ];
+	public const V3_CHECKOUT_KEYS = array( 'checkout_owner', 'checkout_quote' );
+	public const V3_KEYS = [ ...self::V2_KEYS, ...self::V3_CHECKOUT_KEYS ];
+	public const CHECKOUT_KEYS = [ ...self::V3_CHECKOUT_KEYS, 'checkout_run' ];
+	public const KEYS = [ ...self::V3_KEYS, 'checkout_run' ];
 
 	public function __construct(
 		private readonly string $prefix,

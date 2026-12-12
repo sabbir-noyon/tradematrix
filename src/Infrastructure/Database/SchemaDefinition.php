@@ -98,6 +98,21 @@ final class SchemaDefinition {
 			'fence'           => 'BINARY(32) NULL',
 			'order_id'        => 'BIGINT UNSIGNED NULL',
 		],
+		'checkout_run' => [
+			'fence'          => 'BINARY(32) NOT NULL',
+			'run_number'     => 'INT UNSIGNED NOT NULL',
+			'run_id'         => 'BINARY(32) NOT NULL',
+			'order_id'       => 'BIGINT UNSIGNED NOT NULL',
+			'branch'         => 'VARCHAR(4) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',
+			'gateway'        => 'VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL',
+			'currency'       => 'CHAR(3) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',
+			'price_decimals' => 'TINYINT UNSIGNED NOT NULL',
+			'amount_minor'   => 'BIGINT NOT NULL',
+			'state'          => 'VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL',
+			'evidence_digest' => 'BINARY(32) NULL',
+			'created_at'     => 'DATETIME(6) NOT NULL',
+			'resolved_at'    => 'DATETIME(6) NULL',
+		],
 	);
 
 	public const INDEXES = array(
@@ -140,11 +155,16 @@ final class SchemaDefinition {
 			'order_id'   => [ 'order_id' ],
 			'owner_live' => [ 'owner_digest', 'epoch', 'channel', 'state', 'expires_at' ],
 		],
+		'checkout_run' => [
+			'PRIMARY' => [ 'fence', 'run_number' ],
+			'run_id'  => [ 'run_id' ],
+		],
 	);
 
 	public const UNIQUE_INDEXES = [
 		'checkout_owner' => [ 'active_fence' ],
 		'checkout_quote' => [ 'fence', 'order_id' ],
+		'checkout_run' => [ 'run_id' ],
 	];
 
 	// MariaDB renders CHECK expressions using the normal AND-before-OR precedence.
@@ -187,6 +207,11 @@ final class SchemaDefinition {
 			'tmx_checkout_quote_values' => "channel IN ('classic','blocks') AND revision >= 1 AND expires_at >= 1 AND shopper_id >= 1 AND shopper_revision >= 1",
 			'tmx_checkout_quote_shape'  => "state = 'presented' AND fence IS NULL AND order_id IS NULL AND claim_revision IS NULL OR state = 'claimed' AND fence IS NOT NULL AND order_id IS NULL AND claim_revision IS NOT NULL AND claim_revision >= 1 OR state IN ('order_bound','payment_may_have_started') AND fence IS NOT NULL AND order_id IS NOT NULL AND order_id >= 1 AND claim_revision IS NOT NULL AND claim_revision >= 1",
 		],
+		'checkout_run' => [
+			'tmx_checkout_run_values' => "run_number >= 1 AND order_id >= 1 AND currency REGEXP '^[A-Z]{3}$' AND price_decimals IN (0,2,3)",
+			'tmx_checkout_run_branch' => "branch = 'paid' AND amount_minor > 0 AND gateway IS NOT NULL AND CHAR_LENGTH(gateway) > 0 OR branch = 'zero' AND amount_minor = 0 AND gateway IS NULL",
+			'tmx_checkout_run_outcome' => "state IN ('intent','unknown') AND evidence_digest IS NULL AND resolved_at IS NULL OR (state IN ('confirmed','not_executed') OR state = 'declined' AND branch = 'paid') AND evidence_digest IS NOT NULL AND resolved_at IS NOT NULL",
+		],
 	);
 
 	public const RULE_CHILDREN = array( 'rule_groups', 'rule_targets', 'rule_tiers' );
@@ -195,7 +220,11 @@ final class SchemaDefinition {
 		if ( in_array( $key, self::RULE_CHILDREN, true ) ) {
 			return [ 'rule_id', 'rules', 'id' ];
 		}
-		return 'checkout_quote' === $key ? [ 'owner_digest', 'checkout_owner', 'owner_digest' ] : null;
+		return match ( $key ) {
+			'checkout_quote' => [ 'owner_digest', 'checkout_owner', 'owner_digest' ],
+			'checkout_run'   => [ 'fence', 'checkout_quote', 'fence' ],
+			default          => null,
+		};
 	}
 
 	public static function foreignKeyName( Tables $tables, string $key ): string {

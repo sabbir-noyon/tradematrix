@@ -8,7 +8,7 @@ use SabbirTechLabs\TradeMatrix\Domain\RuleDefinition;
 
 final class Schema {
 
-	public const VERSION       = 3;
+	public const VERSION       = 4;
 	private const OWNER_OPTION = 'tmx_schema_owner_v1';
 
 	public function __construct(
@@ -72,7 +72,7 @@ final class Schema {
 				$version = (int) ( $config['schema_version'] ?? 0 );
 				$state   = (int) ( $config['schema_state'] ?? -1 );
 				$review  = (int) ( $config['review_required'] ?? 0 );
-				if ( ! in_array( $version, array( 1, 2, self::VERSION ), true ) || ! in_array( $state, array( 0, 1 ), true )
+				if ( ! in_array( $version, array( 1, 2, 3, self::VERSION ), true ) || ! in_array( $state, array( 0, 1 ), true )
 					|| ( 0 === $state && 0 !== (int) $config['enabled'] )
 					|| ( 1 === $bindingVersion && 1 !== $version )
 					|| ( 2 === $bindingVersion && 1 === $version && ( 0 !== $state || 1 !== $review ) )
@@ -85,6 +85,12 @@ final class Schema {
 					$inspection->assertTables( Tables::KEYS );
 					// Inactive WordPress requests cannot be observed. Every true reactivation requires a new review.
 					$this->disarm( self::VERSION, false );
+					return;
+				}
+
+				if ( 3 === $version ) {
+					$this->upgradeCheckoutRuns( $inspection, $found, $state, $review );
+					$this->markReady( $lock, $version );
 					return;
 				}
 
@@ -115,20 +121,43 @@ final class Schema {
 				}
 				$this->createMissing( Tables::CHECKOUT_KEYS, $found );
 				$inspection->assertTables( Tables::KEYS );
-				if ( ! $this->db->ownsLock( $lock ) ) {
-					throw new SchemaException( 'The TradeMatrix migration lock could not be verified.' );
-				}
-				$changed = $this->db->execute(
-					'UPDATE ' . $this->tables->name( 'config' )
-					. ' SET schema_version = ?, schema_state = 1, updated_at = UTC_TIMESTAMP(6)'
-					. ' WHERE id = 1 AND schema_state = 0 AND schema_version = ? AND enabled = 0',
-					array( self::VERSION, $version )
-				);
-				if ( $changed !== 1 ) {
-					throw new SchemaException( 'The TradeMatrix schema could not be marked ready.' );
-				}
+				$this->markReady( $lock, $version );
 			}
 		);
+	}
+
+	private function upgradeCheckoutRuns( SchemaInspection $inspection, array $found, int $state, int $review ): void {
+		$inspection->assertTables( Tables::V3_KEYS, 3 );
+		if ( 0 === $state && 1 !== $review ) {
+			throw new SchemaException( 'The checkout receipt migration state requires recovery.' );
+		}
+		if ( isset( $found['checkout_run'] ) ) {
+			if ( 1 === $state ) {
+				throw new SchemaException( 'The checkout receipt table name is already in use.' );
+			}
+			$inspection->assertTables( [ 'checkout_run' ] );
+			if ( null !== $this->db->row( 'SELECT 1 FROM ' . $this->tables->name( 'checkout_run' ) . ' LIMIT 1' ) ) {
+				throw new SchemaException( 'Checkout receipts already exist in an unfinished migration.' );
+			}
+		}
+		$this->disarm( 3, true );
+		$this->createMissing( [ 'checkout_run' ], $found );
+		$inspection->assertTables( Tables::KEYS );
+	}
+
+	private function markReady( string $lock, int $version ): void {
+		if ( ! $this->db->ownsLock( $lock ) ) {
+			throw new SchemaException( 'The TradeMatrix migration lock could not be verified.' );
+		}
+		$changed = $this->db->execute(
+			'UPDATE ' . $this->tables->name( 'config' )
+				. ' SET schema_version = ?, schema_state = 1, updated_at = UTC_TIMESTAMP(6)'
+				. ' WHERE id = 1 AND schema_state = 0 AND schema_version = ? AND enabled = 0',
+			array( self::VERSION, $version )
+		);
+		if ( $changed !== 1 ) {
+			throw new SchemaException( 'The TradeMatrix schema could not be marked ready.' );
+		}
 	}
 
 	private function createMissing( array $keys, array $found ): void {

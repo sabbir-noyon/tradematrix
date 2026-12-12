@@ -112,7 +112,7 @@ final class SchemaInspection {
 		foreach ( $columns as $column ) {
 			$sql           = $expected[ $column['column_name'] ];
 			$type          = strtolower( (string) preg_replace( '/ (?:CHARACTER SET|NOT NULL|NULL).*$/', '', $sql ) );
-			$actualType    = (string) preg_replace( '/^(tinyint|smallint|bigint)\(\d+\)/', '$1', $column['column_type'] );
+			$actualType    = (string) preg_replace( '/^(tinyint|smallint|int|bigint)\(\d+\)/', '$1', $column['column_type'] );
 			$nullable      = ! str_contains( $sql, 'NOT NULL' );
 			$default       = str_contains( $sql, 'DEFAULT 0' ) ? '0' : null;
 			$actualDefault = $column['default_value'] === 'NULL' ? null : $column['default_value'];

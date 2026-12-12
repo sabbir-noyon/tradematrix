@@ -67,7 +67,7 @@ final class Plugin {
 			$cartPricing->register();
 			( new ReviewPresenter( $cartPricing ) )->register();
 		}
-		( new CheckoutGuard( $cartPricing->affected(...) ) )->register();
+		( new CheckoutGuard( $cartPricing ) )->register();
 		if ( defined( 'WP_CLI' ) && WP_CLI && class_exists( Commands::class ) ) {
 			Commands::register();
 		}

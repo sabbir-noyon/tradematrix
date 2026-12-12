@@ -11,10 +11,17 @@ namespace SabbirTechLabs\TradeMatrix\Infrastructure\Cart;
 
 use Automattic\WooCommerce\StoreApi\Exceptions\RouteException;
 use Automattic\WooCommerce\StoreApi\Routes\V1\Checkout;
-use Closure;
 use RuntimeException;
+use SabbirTechLabs\TradeMatrix\Domain\Checkout\NativeAmount;
+use SabbirTechLabs\TradeMatrix\Domain\Checkout\QuoteReference;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Checkout\QuoteStore;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Checkout\ReviewTransport;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Connection;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Tables;
+use Throwable;
 use WC_Cart;
 use WC_Order;
+use WP_Error;
 use WP_REST_Request;
 use WP_REST_Response;
 
@@ -25,12 +32,16 @@ final class CheckoutGuard {
 	private array $checkoutRequests = [];
 	/** @var array<int, true> Direct native preparation candidates. */
 	private array $preparation = [];
+	/** @var array<int, WP_REST_Request> Direct final requests eligible for held claim verification. */
+	private array $finalRequests = [];
+	/** @var array<int, true> Affected classification cannot be cleared by a later cart change. */
+	private array $affectedFinalRequests = [];
+	private bool $affectedClassic = false;
 
 	/** @var list<int> Scope includes separate callbacks in REST batches. */
 	private array $dispatches = [];
 
-	/** @param Closure(WC_Cart): bool $affected Read current and previously affected cart state without recalculation. */
-	public function __construct( private readonly Closure $affected ) {}
+	public function __construct( private readonly CartPricing $pricing ) {}
 
 	public function register(): void {
 		// Keep prior preview holds when the operator switches off price calculation.
@@ -40,18 +51,40 @@ final class CheckoutGuard {
 			return;
 		}
 
-		add_action( 'woocommerce_before_checkout_process', $this->assertClassicCheckout(...), PHP_INT_MAX, 0 );
-		add_action( 'woocommerce_after_checkout_validation', $this->assertClassicCheckout(...), PHP_INT_MAX, 0 );
+		add_action( 'woocommerce_before_checkout_process', $this->beforeClassicValidation(...), PHP_INT_MAX, 0 );
+		add_action( 'woocommerce_after_checkout_validation', $this->afterClassicValidation(...), PHP_INT_MAX, 2 );
 		add_action( 'woocommerce_checkout_create_order', $this->assertClassicCheckout(...), PHP_INT_MAX, 0 );
+		add_action( 'woocommerce_checkout_create_order_line_item', $this->assertBeforeOrderLines(...), PHP_INT_MIN, 0 );
 		add_filter( 'rest_request_before_callbacks', $this->beginRestCallback(...), 10, 3 );
 		add_filter( 'rest_request_after_callbacks', $this->finishRestCallback(...), PHP_INT_MAX, 3 );
 		add_action( 'woocommerce_cart_loaded_from_session', $this->assertStoreCartTotals(...), PHP_INT_MAX );
 		add_action( 'woocommerce_after_calculate_totals', $this->assertStoreCartTotals(...), PHP_INT_MAX );
 		add_action( 'woocommerce_store_api_checkout_update_order_from_request', $this->assertStoreOrderUpdate(...), PHP_INT_MAX, 2 );
+		add_action( 'woocommerce_store_api_cart_errors', $this->holdValidatedStoreCheckout(...), PHP_INT_MAX, 2 );
+	}
+
+	public function beforeClassicValidation(): void {
+		$this->affectedClassic = $this->currentCartAffected();
+		if ( ! $this->isClassicClaimRequest() ) {
+			$this->assertClassicCheckout();
+		}
+	}
+
+	public function afterClassicValidation( array $data, WP_Error $errors ): void {
+		$cart = WC()->cart;
+		if ( $cart instanceof WC_Cart && $this->pricing->affected( $cart ) && ! $errors->has_errors() && $this->isClassicClaimRequest() ) {
+			try {
+				// phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Native Woo verifies the request before validation. The field parser validates the exact opaque reference format.
+				$this->claim( $cart, 'classic', ReviewTransport::classicReference( $_POST ) );
+			} catch ( Throwable $error ) {
+				// The final hold is identical for rejected and claimed requests.
+			}
+		}
+		$this->assertClassicCheckout();
 	}
 
 	public function assertClassicCheckout(): void {
-		if ( $this->currentCartAffected() ) {
+		if ( $this->affectedClassic || $this->currentCartAffected() ) {
 			// Core catches this before saving or paying the order, including orders that require no payment.
 			throw new RuntimeException( esc_html( self::message() ) );
 		}
@@ -66,6 +99,9 @@ final class CheckoutGuard {
 			if ( $direct && $this->isPreparationRequest( $request ) ) {
 				$this->preparation[ $key ] = true;
 			}
+			if ( $direct && $this->isStoreClaimRequest( $request ) ) {
+				$this->finalRequests[ $key ] = $request;
+			}
 		}
 		return $response;
 	}
@@ -76,6 +112,8 @@ final class CheckoutGuard {
 		$blocked = $this->checkoutRequests[ $key ] ?? false;
 		unset( $this->checkoutRequests[ $key ] );
 		unset( $this->preparation[ $key ] );
+		unset( $this->finalRequests[ $key ] );
+		unset( $this->affectedFinalRequests[ $key ] );
 		if ( ! $blocked ) {
 			return $response;
 		}
@@ -92,8 +130,11 @@ final class CheckoutGuard {
 
 	public function assertStoreCartTotals( WC_Cart $cart ): void {
 		$key = end( $this->dispatches );
-		if ( false !== $key && isset( $this->checkoutRequests[ $key ] ) && ( $this->affected )( $cart ) ) {
-			if ( isset( $this->preparation[ $key ] ) && $this->hasNoDraft() ) {
+		if ( false !== $key && isset( $this->checkoutRequests[ $key ] ) && $this->pricing->affected( $cart ) ) {
+			if ( isset( $this->finalRequests[ $key ] ) ) {
+				$this->affectedFinalRequests[ $key ] = true;
+			}
+			if ( ( isset( $this->preparation[ $key ] ) || isset( $this->finalRequests[ $key ] ) ) && $this->hasNoDraft() ) {
 				return;
 			}
 			// Woo GET and PATCH may recalculate totals before copying lines into a retry order.
@@ -101,9 +142,66 @@ final class CheckoutGuard {
 		}
 	}
 
+	public function holdValidatedStoreCheckout( WP_Error $errors, WC_Cart $cart ): void {
+		$key = end( $this->dispatches );
+		if ( false === $key || ! isset( $this->finalRequests[ $key ] )
+			|| ( ! isset( $this->affectedFinalRequests[ $key ] ) && ! $this->pricing->affected( $cart ) ) ) {
+			return;
+		}
+		$this->affectedFinalRequests[ $key ] = true;
+		$request = $this->finalRequests[ $key ];
+		if ( ! $errors->has_errors() && $this->hasNoDraft() && $this->pricing->affected( $cart ) ) {
+			try {
+				$expected = $request->get_param( 'expected_total' );
+				$actual = NativeAmount::minor( (string) $cart->get_total( 'edit' ), wc_get_price_decimals() );
+				if ( is_string( $expected ) && $expected === $actual ) {
+					$this->claim( $cart, 'blocks', ReviewTransport::blocksReference( $request->get_param( 'extensions' ) ) );
+				}
+			} catch ( Throwable $error ) {
+				// The final hold is identical for rejected and claimed requests.
+			}
+		}
+		$this->stopStoreCheckout( $key );
+	}
+
+	public function assertBeforeOrderLines(): void {
+		$key = end( $this->dispatches );
+		if ( false !== $key && isset( $this->finalRequests[ $key ] )
+			&& ( isset( $this->affectedFinalRequests[ $key ] ) || $this->currentCartAffected() ) ) {
+			$this->stopStoreCheckout( $key );
+		}
+	}
+
+	private function claim( WC_Cart $cart, string $channel, QuoteReference $reference ): void {
+		$review = $this->pricing->reviewedCart( $cart );
+		$db = Connection::open();
+		try {
+			$review->claim( new QuoteStore( $db, Tables::forSite() ), $channel, $reference );
+		} finally {
+			$db->close();
+		}
+	}
+
+	private function claimProbeEnabled(): bool {
+		return defined( 'TRADEMATRIX_LOCAL_CHECKOUT_CLAIM_PROBE' ) && true === TRADEMATRIX_LOCAL_CHECKOUT_CLAIM_PROBE
+			&& CartPricing::previewEnabled() && defined( 'WC_VERSION' ) && '11.3.1' === WC_VERSION && is_user_logged_in();
+	}
+
+	private function isClassicClaimRequest(): bool {
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput -- Scope only. WooCommerce verifies the nonce.
+		return $this->claimProbeEnabled() && wp_doing_ajax() && 'checkout' === ( $_GET['wc-ajax'] ?? null );
+	}
+
+	private function isStoreClaimRequest( WP_REST_Request $request ): bool {
+		return $this->claimProbeEnabled() && 'POST' === $request->get_method()
+			&& '/wc/store/v1/checkout' === rtrim( $request->get_route(), '/' )
+			&& '' === (string) $request->get_header( 'Cart-Token' );
+	}
+
 	public function assertStoreOrderUpdate( WC_Order $order, WP_REST_Request $request ): void {
 		$key = spl_object_id( $request );
-		if ( isset( $this->checkoutRequests[ $key ] ) && $this->currentCartAffected() ) {
+		if ( isset( $this->checkoutRequests[ $key ] )
+			&& ( isset( $this->affectedFinalRequests[ $key ] ) || $this->currentCartAffected() ) ) {
 			$this->stopStoreCheckout( $key );
 		}
 	}
@@ -130,7 +228,7 @@ final class CheckoutGuard {
 
 	private function currentCartAffected(): bool {
 		$cart = WC()->cart;
-		return $cart instanceof WC_Cart && ( $this->affected )( $cart );
+		return $cart instanceof WC_Cart && $this->pricing->affected( $cart );
 	}
 
 	private function stopStoreCheckout( int $key ): never {

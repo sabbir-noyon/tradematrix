@@ -23,6 +23,8 @@ final class CheckoutGuard {
 
 	/** @var array<int, bool> Whether the matching Checkout callback was stopped. */
 	private array $checkoutRequests = [];
+	/** @var array<int, true> Direct native preparation candidates. */
+	private array $preparation = [];
 
 	/** @var list<int> Scope includes separate callbacks in REST batches. */
 	private array $dispatches = [];
@@ -57,9 +59,13 @@ final class CheckoutGuard {
 
 	public function beginRestCallback( mixed $response, array $handler, WP_REST_Request $request ): mixed {
 		$key = spl_object_id( $request );
+		$direct = [] === $this->dispatches;
 		$this->dispatches[] = $key;
 		if ( ( $handler['callback'][0] ?? null ) instanceof Checkout ) {
 			$this->checkoutRequests[ $key ] = false;
+			if ( $direct && $this->isPreparationRequest( $request ) ) {
+				$this->preparation[ $key ] = true;
+			}
 		}
 		return $response;
 	}
@@ -69,6 +75,7 @@ final class CheckoutGuard {
 		array_pop( $this->dispatches );
 		$blocked = $this->checkoutRequests[ $key ] ?? false;
 		unset( $this->checkoutRequests[ $key ] );
+		unset( $this->preparation[ $key ] );
 		if ( ! $blocked ) {
 			return $response;
 		}
@@ -86,6 +93,9 @@ final class CheckoutGuard {
 	public function assertStoreCartTotals( WC_Cart $cart ): void {
 		$key = end( $this->dispatches );
 		if ( false !== $key && isset( $this->checkoutRequests[ $key ] ) && ( $this->affected )( $cart ) ) {
+			if ( isset( $this->preparation[ $key ] ) && $this->hasNoDraft() ) {
+				return;
+			}
 			// Woo GET and PATCH may recalculate totals before copying lines into a retry order.
 			$this->stopStoreCheckout( $key );
 		}
@@ -96,6 +106,26 @@ final class CheckoutGuard {
 		if ( isset( $this->checkoutRequests[ $key ] ) && $this->currentCartAffected() ) {
 			$this->stopStoreCheckout( $key );
 		}
+	}
+
+	private function isPreparationRequest( WP_REST_Request $request ): bool {
+		if ( ! defined( 'TRADEMATRIX_LOCAL_CHECKOUT_PREPARATION' ) || true !== TRADEMATRIX_LOCAL_CHECKOUT_PREPARATION
+			|| ! CartPricing::previewEnabled() || ! defined( 'WC_VERSION' ) || '11.3.1' !== WC_VERSION
+			|| ! is_user_logged_in() || '/wc/store/v1/checkout' !== rtrim( $request->get_route(), '/' )
+			|| '' !== (string) $request->get_header( 'Cart-Token' ) ) {
+			return false;
+		}
+		// The pinned route prepares only session state when there is no reusable order.
+		return 'GET' === $request->get_method()
+			|| ( 'PUT' === $request->get_method()
+				&& in_array( $request->get_query_params()['__experimental_calc_totals'] ?? null, [ true, 'true' ], true ) );
+	}
+
+	private function hasNoDraft(): bool {
+		$session = WC()->session;
+		return $session instanceof \WC_Session_Handler
+			&& (string) get_current_user_id() === (string) $session->get_customer_id()
+			&& in_array( $session->get( 'store_api_draft_order' ), [ null, 0, '0' ], true );
 	}
 
 	private function currentCartAffected(): bool {

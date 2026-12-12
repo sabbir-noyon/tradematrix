@@ -10,14 +10,19 @@ declare(strict_types=1);
 namespace SabbirTechLabs\TradeMatrix\Infrastructure\Checkout;
 
 use Automattic\WooCommerce\StoreApi\Schemas\V1\CartSchema;
+use Automattic\WooCommerce\StoreApi\Schemas\V1\CheckoutSchema;
 use SabbirTechLabs\TradeMatrix\Domain\Checkout\QuoteReference;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Cart\CartPricing;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Connection;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Tables;
 use Throwable;
 use WC_Cart;
+use WP_REST_Request;
 
 final class ReviewPresenter {
+	/** @var list<WP_REST_Request> Callback scope includes individual batch items. */
+	private array $restRequests = [];
+
 
 	public function __construct( private readonly CartPricing $pricing ) {}
 
@@ -28,6 +33,8 @@ final class ReviewPresenter {
 		}
 		add_action( 'woocommerce_review_order_after_order_total', $this->classic(...) );
 		add_action( 'wp_enqueue_scripts', $this->enqueueReviewClient(...) );
+		add_filter( 'rest_request_before_callbacks', $this->enterRestCallback(...), 10, 3 );
+		add_filter( 'rest_request_after_callbacks', $this->leaveRestCallback(...), PHP_INT_MAX, 3 );
 		if ( did_action( 'woocommerce_blocks_loaded' ) ) {
 			$this->registerBlocks();
 		} else {
@@ -35,16 +42,31 @@ final class ReviewPresenter {
 		}
 	}
 
+	public function enterRestCallback( mixed $response, array $handler, WP_REST_Request $request ): mixed {
+		$this->restRequests[] = $request;
+		return $response;
+	}
+
+	public function leaveRestCallback( mixed $response, array $handler, WP_REST_Request $request ): mixed {
+		if ( end( $this->restRequests ) === $request ) {
+			array_pop( $this->restRequests );
+		}
+		return $response;
+	}
+
 	public function enqueueReviewClient(): void {
 		if ( ! is_checkout() || is_order_received_page() || is_checkout_pay_page() ) {
 			return;
 		}
 		$channel = has_block( 'woocommerce/checkout', get_post() ) ? 'blocks' : 'classic';
+		$dependencies = 'blocks' === $channel
+			? [ 'wp-api-fetch', 'wp-data', 'wp-element', 'wp-i18n', 'wp-plugins', 'wc-blocks-checkout', 'wc-blocks-checkout-events', 'wc-blocks-data-store', 'wc-types' ]
+			: [ 'jquery' ];
 		wp_enqueue_script(
 			'tradematrix-checkout-review',
 			plugins_url( 'assets/js/checkout-review.js', dirname( __DIR__, 3 ) . '/tradematrix.php' ),
-			[ 'jquery', 'wp-api-fetch' ],
-			'1',
+			$dependencies,
+			'2',
 			true
 		);
 		wp_add_inline_script(
@@ -73,6 +95,17 @@ final class ReviewPresenter {
 				'schema_type'     => ARRAY_A,
 			]
 		);
+		woocommerce_store_api_register_endpoint_data(
+			[
+				'endpoint'        => CheckoutSchema::IDENTIFIER,
+				'namespace'       => ReviewTransport::BLOCKS_NAMESPACE,
+				'data_callback'   => static fn (): array => [],
+				'schema_callback' => static fn (): array => [
+					ReviewTransport::BLOCKS_FIELD => [ 'type' => 'string', 'pattern' => '^[A-Za-z0-9_-]{43}$' ],
+				],
+				'schema_type'     => ARRAY_A,
+			]
+		);
 	}
 
 	/** Callback for the native Classic review order table footer. */
@@ -96,8 +129,18 @@ final class ReviewPresenter {
 
 	/** Extension data for a native Blocks review response. */
 	public function blocks(): array {
-		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Strict comparison of a request intent hint, not authority.
-		if ( 'blocks' !== ( $_SERVER['HTTP_X_TRADEMATRIX_REVIEW'] ?? null ) ) {
+		$request = end( $this->restRequests );
+		if ( ! $request instanceof WP_REST_Request || 'blocks' !== $request->get_header( 'X-TradeMatrix-Review' ) ) {
+			return [];
+		}
+		$route = rtrim( $request->get_route(), '/' );
+		$method = $request->get_method();
+		$isCart = 'GET' === $method && '/wc/store/v1/cart' === $route;
+		$isCartMutation = 'POST' === $method && preg_match(
+			'~\A/wc/store/v1/cart/(?:add-item|remove-item|update-item|update-customer|select-shipping-rate|apply-coupon|remove-coupon)\z~',
+			$route
+		);
+		if ( ! $isCart && ! $isCartMutation ) {
 			return [];
 		}
 		try {
@@ -138,7 +181,10 @@ final class ReviewPresenter {
 
 	private function heldReference( string $channel ): ?QuoteReference {
 		// phpcs:disable WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput -- The bounded reference is validated below and by pinned quote authority; this never claims checkout.
-		$value = $_SERVER['HTTP_X_TRADEMATRIX_REVIEW_REFERENCE'] ?? null;
+		$request = end( $this->restRequests );
+		$value = 'blocks' === $channel && $request instanceof WP_REST_Request
+			? $request->get_header( 'X-TradeMatrix-Review-Reference' )
+			: ( $_SERVER['HTTP_X_TRADEMATRIX_REVIEW_REFERENCE'] ?? null );
 		if ( null === $value && 'classic' === $channel && $this->isClassicRefresh()
 			&& is_string( $_POST['post_data'] ?? null ) && strlen( $_POST['post_data'] ) <= 32768 ) {
 			parse_str( wp_unslash( $_POST['post_data'] ), $fields );

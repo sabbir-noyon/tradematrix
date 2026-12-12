@@ -113,14 +113,34 @@ final readonly class ReviewedCart {
 	 * @param WC_Order       $order Native order.
 	 * @param array          $reviewedOrder Native monetary projection from the claimed cart.
 	 */
-	public function markPayment( QuoteStore $store, QuoteReference $reference, string $fence, self $claimed, WC_Order $order, array $reviewedOrder ): void {
+	public function markPayment( QuoteStore $store, QuoteReference $reference, string $fence, self $claimed, WC_Order $order, array $reviewedOrder ): string {
 		$this->assertMatchesClaim( $claimed );
 		$this->assertOrder( $order, $reviewedOrder );
 		$payable = NativeAmount::minor( $order->get_total( 'edit' ), $this->shopper['binding']['decimals'] );
 		if ( (int) $payable < 1 || ! $order->needs_payment() ) {
 			throw new UnexpectedValueException( 'The order is outside the payable checkout boundary.' );
 		}
-		$store->markPaymentMayHaveStarted( $reference, $this->identity->owner, $this->epoch, $this->revision, $fence, (string) $order->get_id(), $this->shopper );
+		return $store->beginRun( $reference, $this->identity->owner, $this->epoch, $this->revision, $fence, (string) $order->get_id(), $this->shopper, $payable, $order->get_payment_method( 'edit' ) );
+	}
+
+	/**
+	 * Fence zero-payable native completion without authorizing a gateway.
+	 *
+	 * @param QuoteStore     $store Durable claims.
+	 * @param QuoteReference $reference Original presented reference.
+	 * @param string         $fence Previously claimed fence.
+	 * @param self           $claimed Cart verified at the claim.
+	 * @param WC_Order       $order Native order.
+	 * @param array          $reviewedOrder Native monetary projection from the claimed cart.
+	 */
+	public function markNoPaymentCompletion( QuoteStore $store, QuoteReference $reference, string $fence, self $claimed, WC_Order $order, array $reviewedOrder ): string {
+		$this->assertMatchesClaim( $claimed );
+		$this->assertOrder( $order, $reviewedOrder );
+		$payable = NativeAmount::minor( $order->get_total( 'edit' ), $this->shopper['binding']['decimals'] );
+		if ( '0' !== $payable || $order->needs_payment() ) {
+			throw new UnexpectedValueException( 'The order is outside the zero-payable checkout boundary.' );
+		}
+		return $store->beginRun( $reference, $this->identity->owner, $this->epoch, $this->revision, $fence, (string) $order->get_id(), $this->shopper, '0', null );
 	}
 
 	private function assertOrder( WC_Order $order, array $reviewedOrder ): void {

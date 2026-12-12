@@ -67,6 +67,7 @@ final class CheckoutGuard {
 		add_action( 'woocommerce_store_api_checkout_order_created', $this->holdBoundDraft(...), PHP_INT_MIN, 1 );
 		add_action( 'woocommerce_store_api_checkout_order_processed', $this->assertUnprotectedPayment(...), PHP_INT_MIN, 1 );
 		add_action( 'woocommerce_before_pay_action', $this->assertUnprotectedPayment(...), PHP_INT_MIN, 1 );
+		add_action( 'woocommerce_pre_payment_complete', $this->assertUnprotectedCompletion(...), PHP_INT_MIN, 1 );
 		add_filter( 'rest_request_before_callbacks', $this->beginRestCallback(...), 10, 3 );
 		add_filter( 'rest_request_after_callbacks', $this->finishRestCallback(...), PHP_INT_MAX, 3 );
 		add_action( 'woocommerce_cart_loaded_from_session', $this->assertStoreCartTotals(...), PHP_INT_MAX );
@@ -201,6 +202,10 @@ final class CheckoutGuard {
 	}
 
 	public function assertBeforeDraftSave( WC_Order $order ): void {
+		if ( '' !== $order->get_meta( self::HELD_DRAFT, true, 'edit' )
+			&& ( ! $order->has_status( 'checkout-draft' ) || null !== $order->get_date_paid( 'edit' ) ) ) {
+			throw new \Error( esc_html( self::message() ) );
+		}
 		$key = end( $this->dispatches );
 		if ( false === $key || ! isset( $this->affectedFinalRequests[ $key ] ) ) {
 			return;
@@ -267,6 +272,14 @@ final class CheckoutGuard {
 	public function assertUnprotectedPayment( WC_Order $order ): void {
 		if ( '' !== $order->get_meta( self::HELD_DRAFT, true, 'edit' ) ) {
 			throw new RuntimeException( esc_html( self::message() ) );
+		}
+	}
+
+	public function assertUnprotectedCompletion( int $orderId ): void {
+		$order = wc_get_order( $orderId );
+		if ( $order instanceof WC_Order && '' !== $order->get_meta( self::HELD_DRAFT, true, 'edit' ) ) {
+			// Native zero-payable checkout can otherwise interpret a caught Exception as success.
+			throw new \Error( esc_html( self::message() ) );
 		}
 	}
 

@@ -126,6 +126,119 @@ final class QuoteStore {
 		$this->advance( $quote, $owner, $epoch, $revision, $fence, $orderId, $shopper, true );
 	}
 
+	/** Record the first execution intent before allowing a gateway or native zero completion. */
+	public function beginRun( QuoteReference $quote, string $owner, string $epoch, string $revision, string $fence, string $orderId, array $shopper, string $minor, ?string $gateway ): string {
+		if ( ! preg_match( '/\A(?:0|[1-9][0-9]{0,18})\z/', $minor ) || (string) (int) $minor !== $minor
+			|| ( '0' === $minor ? null !== $gateway : 'tmx_phase3c_probe' !== $gateway ) ) {
+			throw new InvalidArgumentException( 'Invalid checkout execution boundary.' );
+		}
+		$run = random_bytes( 32 );
+		$this->advance(
+			$quote,
+			$owner,
+			$epoch,
+			$revision,
+			$fence,
+			$orderId,
+			$shopper,
+			true,
+			function () use ( $fence, $run, $orderId, $shopper, $minor, $gateway ): void {
+				$table   = $this->tables->name( 'checkout_run' );
+				$binding = $shopper['binding'];
+				$this->changed( $this->db->execute(
+					"INSERT INTO {$table} (fence, run_number, run_id, order_id, branch, gateway, currency, price_decimals, amount_minor, state, created_at)
+					VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, 'intent', UTC_TIMESTAMP(6))",
+					[ $fence, $run, $orderId, '0' === $minor ? 'zero' : 'paid', $gateway, $binding['currency'], $binding['decimals'], $minor ]
+				) );
+			}
+		);
+		return $run;
+	}
+
+	/** Reconcile an exact invocation against independently verified native or gateway evidence. */
+	public function reconcileRun( string $owner, string $epoch, string $fence, string $orderId, string $run, string $outcome, ?string $evidence ): void {
+		RuleDefinition::positiveId( $orderId );
+		if ( 32 !== strlen( $owner ) || 16 !== strlen( $epoch ) || 32 !== strlen( $fence ) || 32 !== strlen( $run )
+			|| ! in_array( $outcome, [ 'unknown', 'confirmed', 'not_executed', 'declined' ], true )
+			|| ( 'unknown' === $outcome ? null !== $evidence : null === $evidence || 32 !== strlen( $evidence ) ) ) {
+			throw new InvalidArgumentException( 'Invalid checkout execution evidence.' );
+		}
+		( new Schema( $this->db, $this->tables ) )->assertReady();
+		$this->db->transaction(
+			function () use ( $owner, $epoch, $fence, $orderId, $run, $outcome, $evidence ): void {
+				( new RuleStore( $this->db, $this->tables ) )->config( true );
+				$this->requireOwner( $owner, $fence );
+				$quote = $this->db->row(
+					"SELECT 1 FROM {$this->quotes} WHERE owner_digest = ? AND epoch = ? AND fence = ? AND order_id = ?
+					AND state = 'payment_may_have_started' FOR UPDATE",
+					[ $owner, $epoch, $fence, $orderId ]
+				);
+				$table = $this->tables->name( 'checkout_run' );
+				$row = $this->db->row(
+					"SELECT state, branch, evidence_digest FROM {$table} WHERE fence = ? AND order_id = ? AND run_id = ? FOR UPDATE",
+					[ $fence, $orderId, $run ]
+				);
+				if ( null === $quote || null === $row || ( 'declined' === $outcome && 'paid' !== $row['branch'] ) ) {
+					throw new UnexpectedValueException( 'Checkout execution evidence does not match the attempt.' );
+				}
+				if ( $outcome === $row['state'] && $evidence === $row['evidence_digest'] ) {
+					return;
+				}
+				if ( ! in_array( $row['state'], [ 'intent', 'unknown' ], true ) ) {
+					throw new UnexpectedValueException( 'Checkout execution already has a different terminal outcome.' );
+				}
+				$this->changed( $this->db->execute(
+					"UPDATE {$table} SET state = ?, evidence_digest = ?, resolved_at = IF(? IS NULL, NULL, UTC_TIMESTAMP(6))
+					WHERE fence = ? AND run_id = ?",
+					[ $outcome, $evidence, $evidence, $fence, $run ]
+				) );
+			}
+		);
+	}
+
+	/** Reserve execution for the same order after a verified no-charge result. */
+	public function retryRun( string $owner, string $epoch, string $revision, string $fence, string $orderId, string $previousRun, array $shopper, string $minor ): string {
+		RuleDefinition::positiveId( $orderId );
+		if ( 32 !== strlen( $fence ) || 32 !== strlen( $previousRun )
+			|| ! preg_match( '/\A[1-9][0-9]{0,18}\z/', $minor ) || (string) (int) $minor !== $minor ) {
+			throw new InvalidArgumentException( 'Invalid checkout retry boundary.' );
+		}
+		$next = random_bytes( 32 );
+		$this->withAuthority(
+			$owner,
+			$epoch,
+			$revision,
+			$shopper,
+			function () use ( $owner, $epoch, $fence, $orderId, $previousRun, $shopper, $minor, $next ): void {
+				$this->requireOwner( $owner, $fence );
+				$quote = $this->db->row(
+					"SELECT shopper_id, shopper_revision, HEX(shopper_roles_digest) AS roles
+					FROM {$this->quotes} WHERE owner_digest = ? AND epoch = ? AND fence = ? AND order_id = ?
+					AND state = 'payment_may_have_started' FOR UPDATE",
+					[ $owner, $epoch, $fence, $orderId ]
+				);
+				$table = $this->tables->name( 'checkout_run' );
+				$prior = $this->db->row( "SELECT * FROM {$table} WHERE fence = ? ORDER BY run_number DESC LIMIT 1 FOR UPDATE", [ $fence ] );
+				$binding = $shopper['binding'];
+				if ( null === $quote || $shopper['actor'] !== (int) $quote['shopper_id']
+					|| $shopper['subject'] !== (string) $quote['shopper_revision'] || ! hash_equals( $shopper['roles'], strtolower( $quote['roles'] ) )
+					|| null === $prior || ! hash_equals( $previousRun, $prior['run_id'] )
+					|| (string) $prior['order_id'] !== $orderId || 'paid' !== $prior['branch'] || 'tmx_phase3c_probe' !== $prior['gateway']
+					|| ! in_array( $prior['state'], [ 'declined', 'not_executed' ], true ) || null === $prior['evidence_digest']
+					|| (string) $prior['amount_minor'] !== $minor || $prior['currency'] !== $binding['currency']
+					|| (int) $prior['price_decimals'] !== $binding['decimals'] || (int) $prior['run_number'] >= 4294967295 ) {
+					throw new UnexpectedValueException( 'Checkout retry has no definitive prior no-charge outcome.' );
+				}
+				$this->changed( $this->db->execute(
+					"INSERT INTO {$table} (fence, run_number, run_id, order_id, branch, gateway, currency, price_decimals, amount_minor, state, created_at)
+					VALUES (?, ?, ?, ?, 'paid', ?, ?, ?, ?, 'intent', UTC_TIMESTAMP(6))",
+					[ $fence, 1 + (int) $prior['run_number'], $next, $orderId, $prior['gateway'], $binding['currency'], $binding['decimals'], $minor ]
+				) );
+			}
+		);
+		return $next;
+	}
+
 	public function assertUnboundClaim( QuoteReference $quote, string $owner, string $epoch, string $revision, string $fence, array $shopper ): void {
 		if ( 32 !== strlen( $fence ) ) {
 			throw new InvalidArgumentException( 'Invalid checkout authority.' );
@@ -184,7 +297,7 @@ final class QuoteStore {
 		);
 	}
 
-	private function advance( QuoteReference $quote, string $owner, string $epoch, string $revision, string $fence, string $orderId, array $shopper, bool $payment ): void {
+	private function advance( QuoteReference $quote, string $owner, string $epoch, string $revision, string $fence, string $orderId, array $shopper, bool $payment, ?callable $record = null ): void {
 		if ( 32 !== strlen( $fence ) ) {
 			throw new InvalidArgumentException( 'Invalid checkout authority.' );
 		}
@@ -194,7 +307,7 @@ final class QuoteStore {
 			$epoch,
 			$revision,
 			$shopper,
-			function () use ( $quote, $owner, $epoch, $revision, $fence, $orderId, $payment, $shopper ): void {
+			function () use ( $quote, $owner, $epoch, $revision, $fence, $orderId, $payment, $shopper, $record ): void {
 				$this->requireOwner( $owner, $fence );
 				$sql = $payment
 					? "UPDATE {$this->quotes} SET state = 'payment_may_have_started' WHERE order_id = ? AND state = 'order_bound'"
@@ -203,6 +316,9 @@ final class QuoteStore {
 					$sql . ' AND quote_digest = ? AND owner_digest = ? AND epoch = ? AND fence = ? AND claim_revision = ? AND shopper_id = ? AND shopper_revision = ? AND shopper_roles_digest = UNHEX(?)',
 					[ $orderId, $quote->digest(), $owner, $epoch, $fence, $revision, $shopper['actor'], $shopper['subject'], $shopper['roles'] ]
 				) );
+				if ( null !== $record ) {
+					$record();
+				}
 			}
 		);
 	}

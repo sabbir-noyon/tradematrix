@@ -239,6 +239,50 @@ final class QuoteStore {
 		return $next;
 	}
 
+	/** Consume the zero-only permit before invoking native completion. */
+	public function consumeZeroRun( string $owner, string $epoch, string $revision, string $fence, string $orderId, string $run, array $shopper ): void {
+		$this->checkZeroRun( $owner, $epoch, $revision, $fence, $orderId, $run, $shopper, true );
+	}
+
+	public function assertConsumedZeroRun( string $owner, string $epoch, string $revision, string $fence, string $orderId, string $run, array $shopper ): void {
+		$this->checkZeroRun( $owner, $epoch, $revision, $fence, $orderId, $run, $shopper, false );
+	}
+
+	private function checkZeroRun( string $owner, string $epoch, string $revision, string $fence, string $orderId, string $run, array $shopper, bool $consume ): void {
+		RuleDefinition::positiveId( $orderId );
+		if ( 32 !== strlen( $fence ) || 32 !== strlen( $run ) ) {
+			throw new InvalidArgumentException( 'Invalid zero-payable checkout authority.' );
+		}
+		$this->withAuthority(
+			$owner,
+			$epoch,
+			$revision,
+			$shopper,
+			function () use ( $owner, $epoch, $revision, $fence, $orderId, $run, $shopper, $consume ): void {
+				$this->requireOwner( $owner, $fence );
+				$quote = $this->db->row(
+					"SELECT 1 FROM {$this->quotes} WHERE owner_digest = ? AND epoch = ? AND fence = ? AND order_id = ?
+					AND claim_revision = ? AND state = 'payment_may_have_started' FOR UPDATE",
+					[ $owner, $epoch, $fence, $orderId, $revision ]
+				);
+				if ( null === $quote ) {
+					throw new UnexpectedValueException( 'Zero-payable checkout authority is missing.' );
+				}
+				$table   = $this->tables->name( 'checkout_run' );
+				$binding = $shopper['binding'];
+				$where   = " WHERE fence = ? AND order_id = ? AND run_id = ?
+					AND branch = 'zero' AND amount_minor = 0 AND gateway IS NULL AND state = ?
+					AND currency = ? AND price_decimals = ?";
+				$params  = [ $fence, $orderId, $run, $consume ? 'intent' : 'unknown', $binding['currency'], $binding['decimals'] ];
+				if ( $consume ) {
+					$this->changed( $this->db->execute( "UPDATE {$table} SET state = 'unknown'" . $where, $params ) );
+				} elseif ( null === $this->db->row( "SELECT 1 FROM {$table}" . $where . ' FOR UPDATE', $params ) ) {
+					throw new UnexpectedValueException( 'Zero-payable checkout authority is missing.' );
+				}
+			}
+		);
+	}
+
 	public function assertUnboundClaim( QuoteReference $quote, string $owner, string $epoch, string $revision, string $fence, array $shopper ): void {
 		if ( 32 !== strlen( $fence ) ) {
 			throw new InvalidArgumentException( 'Invalid checkout authority.' );

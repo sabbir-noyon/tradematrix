@@ -18,6 +18,7 @@ use SabbirTechLabs\TradeMatrix\Infrastructure\Checkout\QuoteStore;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Checkout\ReviewedCart;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Checkout\ReviewLineIdentity;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Checkout\ReviewTransport;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Checkout\ZeroExecution;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Connection;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Tables;
 use Throwable;
@@ -44,6 +45,8 @@ final class CheckoutGuard {
 	private array $draftClaims = [];
 	/** @var array<int, WC_Order> Exact native objects eligible for the first draft save. */
 	private array $draftOrders = [];
+	/** @var array<int, ZeroExecution> */
+	private array $zero = [];
 	private bool $affectedClassic = false;
 
 	/** @var list<int> Scope includes separate callbacks in REST batches. */
@@ -65,9 +68,11 @@ final class CheckoutGuard {
 		add_action( 'woocommerce_checkout_create_order_line_item', $this->beforeOrderLineSave(...), PHP_INT_MAX, 4 );
 		add_action( 'woocommerce_before_order_object_save', $this->assertBeforeDraftSave(...), PHP_INT_MAX, 1 );
 		add_action( 'woocommerce_store_api_checkout_order_created', $this->holdBoundDraft(...), PHP_INT_MIN, 1 );
-		add_action( 'woocommerce_store_api_checkout_order_processed', $this->assertUnprotectedPayment(...), PHP_INT_MIN, 1 );
+		add_action( 'woocommerce_store_api_checkout_order_processed', $this->beforeStorePayment(...), PHP_INT_MIN, 1 );
 		add_action( 'woocommerce_before_pay_action', $this->assertUnprotectedPayment(...), PHP_INT_MIN, 1 );
-		add_action( 'woocommerce_pre_payment_complete', $this->assertUnprotectedCompletion(...), PHP_INT_MIN, 1 );
+		add_action( 'woocommerce_pre_payment_complete', $this->assertUnprotectedCompletion(...), PHP_INT_MIN, 2 );
+		add_action( 'woocommerce_payment_complete', $this->confirmZeroPayment(...), PHP_INT_MIN, 1 );
+		add_action( 'woocommerce_rest_checkout_process_payment_with_context', $this->vetoStoreGateway(...), PHP_INT_MIN, 0 );
 		add_filter( 'rest_request_before_callbacks', $this->beginRestCallback(...), 10, 3 );
 		add_filter( 'rest_request_after_callbacks', $this->finishRestCallback(...), PHP_INT_MAX, 3 );
 		add_action( 'woocommerce_cart_loaded_from_session', $this->assertStoreCartTotals(...), PHP_INT_MAX );
@@ -122,12 +127,14 @@ final class CheckoutGuard {
 	public function finishRestCallback( mixed $response, array $handler, WP_REST_Request $request ): mixed {
 		$key = spl_object_id( $request );
 		array_pop( $this->dispatches );
-		$blocked = $this->checkoutRequests[ $key ] ?? false;
+		$blocked = ( $this->checkoutRequests[ $key ] ?? false )
+			|| ( isset( $this->zero[ $key ] ) && ! $this->zero[ $key ]->confirmed() );
 		unset( $this->checkoutRequests[ $key ] );
 		unset( $this->preparation[ $key ] );
 		unset( $this->finalRequests[ $key ] );
 		unset( $this->affectedFinalRequests[ $key ] );
 		unset( $this->draftClaims[ $key ], $this->draftOrders[ $key ] );
+		unset( $this->zero[ $key ] );
 		if ( ! $blocked ) {
 			return $response;
 		}
@@ -145,6 +152,10 @@ final class CheckoutGuard {
 	public function assertStoreCartTotals( WC_Cart $cart ): void {
 		$key = end( $this->dispatches );
 		if ( false !== $key && isset( $this->checkoutRequests[ $key ] ) && $this->pricing->affected( $cart ) ) {
+			if ( isset( $this->zero[ $key ] ) ) {
+				// Recheck the exact order and cart at the subsequent native mutation hooks.
+				return;
+			}
 			if ( isset( $this->finalRequests[ $key ] ) ) {
 				$this->affectedFinalRequests[ $key ] = true;
 			}
@@ -202,11 +213,30 @@ final class CheckoutGuard {
 	}
 
 	public function assertBeforeDraftSave( WC_Order $order ): void {
-		if ( '' !== $order->get_meta( self::HELD_DRAFT, true, 'edit' )
+		$key = end( $this->dispatches );
+		if ( false !== $key && isset( $this->zero[ $key ] ) ) {
+			if ( $this->zero[ $key ]->order !== $order && $this->zero[ $key ]->allowsMetadataSave( $order ) ) {
+				return;
+			}
+			try {
+				$this->zero[ $key ]->assertSave( $order );
+				return;
+			} catch ( Throwable $error ) {
+				$this->logZeroStop( 'save', $error );
+				$this->stopDraftSave( $key );
+			}
+		}
+		$marker = $order->get_meta( self::HELD_DRAFT, true, 'edit' );
+		if ( $order->get_id() > 0 ) {
+			$before = ( new WC_Order( $order->get_id() ) )->get_meta( self::HELD_DRAFT, true, 'edit' );
+			if ( '' !== $before && $before !== $marker ) {
+				throw new \Error( esc_html( self::message() ) );
+			}
+		}
+		if ( '' !== $marker
 			&& ( ! $order->has_status( 'checkout-draft' ) || null !== $order->get_date_paid( 'edit' ) ) ) {
 			throw new \Error( esc_html( self::message() ) );
 		}
-		$key = end( $this->dispatches );
 		if ( false === $key || ! isset( $this->affectedFinalRequests[ $key ] ) ) {
 			return;
 		}
@@ -262,6 +292,12 @@ final class CheckoutGuard {
 				} finally {
 					$db->close();
 				}
+				if ( $this->zeroFixtureEnabled() && '0' === $this->finalRequests[ $key ]->get_param( 'expected_total' ) ) {
+					$execution = new ZeroExecution( $order, $this->pricing, $claimed, $reference, $fence, $projection );
+					$execution->verify( $order );
+					$this->zero[ $key ] = $execution;
+					return;
+				}
 			}
 		} catch ( Throwable $error ) {
 			// Preserve any persisted draft and its unresolved fence for reconciliation.
@@ -275,11 +311,74 @@ final class CheckoutGuard {
 		}
 	}
 
-	public function assertUnprotectedCompletion( int $orderId ): void {
+	public function assertUnprotectedCompletion( int $orderId, string $transaction = '' ): void {
 		$order = wc_get_order( $orderId );
+		$key = end( $this->dispatches );
+		if ( false !== $key && isset( $this->zero[ $key ] ) ) {
+			try {
+				if ( ! $order instanceof WC_Order ) {
+					$this->stopDraftSave( $key );
+				}
+				$this->zero[ $key ]->enter( $order, $transaction );
+				return;
+			} catch ( Throwable $error ) {
+				$this->stopDraftSave( $key );
+			}
+		}
 		if ( $order instanceof WC_Order && '' !== $order->get_meta( self::HELD_DRAFT, true, 'edit' ) ) {
 			// Native zero-payable checkout can otherwise interpret a caught Exception as success.
 			throw new \Error( esc_html( self::message() ) );
+		}
+	}
+
+	public function beforeStorePayment( WC_Order $order ): void {
+		$key = end( $this->dispatches );
+		if ( false !== $key && isset( $this->zero[ $key ] ) ) {
+			try {
+				$this->zero[ $key ]->arm( $order );
+				return;
+			} catch ( Throwable $error ) {
+				$this->logZeroStop( 'arm', $error );
+				$this->stopStoreCheckout( $key );
+			}
+		}
+		$this->assertUnprotectedPayment( $order );
+	}
+
+	public function vetoStoreGateway(): void {
+		$key = end( $this->dispatches );
+		if ( false !== $key && isset( $this->zero[ $key ] ) ) {
+			$this->stopStoreCheckout( $key );
+		}
+	}
+
+	public function confirmZeroPayment( int $orderId ): void {
+		$key = end( $this->dispatches );
+		if ( false !== $key && isset( $this->zero[ $key ] ) && $orderId === $this->zero[ $key ]->order->get_id() ) {
+			try {
+				$this->zero[ $key ]->confirm();
+			} catch ( Throwable $error ) {
+				$this->stopDraftSave( $key );
+			}
+		}
+	}
+
+	private function zeroFixtureEnabled(): bool {
+		return defined( 'TRADEMATRIX_LOCAL_CHECKOUT_ZERO_PROBE' ) && true === TRADEMATRIX_LOCAL_CHECKOUT_ZERO_PROBE
+			&& 'http://127.0.0.1:18884' === home_url()
+			&& defined( 'DB_HOST' ) && '127.0.0.1:13782' === DB_HOST
+			&& defined( 'WP_HTTP_BLOCK_EXTERNAL' ) && true === WP_HTTP_BLOCK_EXTERNAL
+			&& defined( 'DB_NAME' ) && defined( 'DB_USER' ) && DB_NAME === DB_USER
+			&& 1 === preg_match( '/\Atmxv4zerominimum[a-f0-9]{12}\z/', DB_NAME )
+			&& [] === WC()->payment_gateways()->get_available_payment_gateways();
+	}
+
+	private function logZeroStop( string $stage, Throwable $error ): void {
+		if ( $this->zeroFixtureEnabled() ) {
+			wc_get_logger()->warning(
+				sprintf( 'Zero %s stopped at %s:%d (%s).', $stage, basename( $error->getFile() ), $error->getLine(), get_class( $error ) ),
+				[ 'source' => 'tmx-zero-probe' ]
+			);
 		}
 	}
 
@@ -314,6 +413,14 @@ final class CheckoutGuard {
 
 	public function assertStoreOrderUpdate( WC_Order $order, WP_REST_Request $request ): void {
 		$key = spl_object_id( $request );
+		if ( isset( $this->zero[ $key ] ) && end( $this->dispatches ) === $key ) {
+			try {
+				$this->zero[ $key ]->verify( $order );
+				return;
+			} catch ( Throwable $error ) {
+				$this->stopStoreCheckout( $key );
+			}
+		}
 		if ( isset( $this->checkoutRequests[ $key ] )
 			&& ( isset( $this->affectedFinalRequests[ $key ] ) || $this->currentCartAffected() ) ) {
 			$this->stopStoreCheckout( $key );

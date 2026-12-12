@@ -134,13 +134,42 @@ final readonly class ReviewedCart {
 	 * @param array          $reviewedOrder Native monetary projection from the claimed cart.
 	 */
 	public function markNoPaymentCompletion( QuoteStore $store, QuoteReference $reference, string $fence, self $claimed, WC_Order $order, array $reviewedOrder ): string {
-		$this->assertMatchesClaim( $claimed );
-		$this->assertOrder( $order, $reviewedOrder );
-		$payable = NativeAmount::minor( $order->get_total( 'edit' ), $this->shopper['binding']['decimals'] );
-		if ( '0' !== $payable || $order->needs_payment() ) {
+		$this->verifyZeroOrder( $claimed, $order, $reviewedOrder );
+		if ( null !== $order->get_date_paid( 'edit' ) || $order->needs_payment() ) {
 			throw new UnexpectedValueException( 'The order is outside the zero-payable checkout boundary.' );
 		}
 		return $store->beginRun( $reference, $this->identity->owner, $this->epoch, $this->revision, $fence, (string) $order->get_id(), $this->shopper, '0', null );
+	}
+
+	public function consumeNoPaymentCompletion( QuoteStore $store, string $fence, string $run, self $claimed, WC_Order $order, array $reviewedOrder ): void {
+		$this->verifyZeroOrder( $claimed, $order, $reviewedOrder );
+		if ( null !== $order->get_date_paid( 'edit' ) || $order->needs_payment() ) {
+			throw new UnexpectedValueException( 'The order is outside the zero-payable checkout boundary.' );
+		}
+		$store->consumeZeroRun( $this->identity->owner, $this->epoch, $this->revision, $fence, (string) $order->get_id(), $run, $this->shopper );
+	}
+
+	public function verifyZeroOrder( self $claimed, WC_Order $order, array $reviewedOrder ): void {
+		$this->assertMatchesClaim( $claimed );
+		$this->assertOrder( $order, $reviewedOrder );
+		if ( '0' !== NativeAmount::minor( $order->get_total( 'edit' ), $this->shopper['binding']['decimals'] )
+			|| '' !== $order->get_payment_method( 'edit' ) || '' !== $order->get_transaction_id( 'edit' ) ) {
+			throw new UnexpectedValueException( 'The order is outside the zero-payable checkout boundary.' );
+		}
+	}
+
+	public function assertZeroSaveAuthority( QuoteStore $store, string $fence, string $run, WC_Order $order ): void {
+		$store->assertConsumedZeroRun( $this->identity->owner, $this->epoch, $this->revision, $fence, (string) $order->get_id(), $run, $this->shopper );
+	}
+
+	public function confirmZeroOrder( QuoteStore $store, string $fence, string $run, self $claimed, WC_Order $order, array $reviewedOrder ): void {
+		$this->verifyZeroOrder( $claimed, $order, $reviewedOrder );
+		$date = $order->get_date_paid( 'edit' );
+		if ( null === $date || ! $order->has_status( [ 'processing', 'completed' ] ) ) {
+			throw new UnexpectedValueException( 'Native zero-payable completion was not persisted.' );
+		}
+		$evidence = hash( 'sha256', "tmx-native-zero\0" . $order->get_id() . "\0" . $order->get_status( 'edit' ) . "\0" . $date->getTimestamp(), true );
+		$store->reconcileRun( $this->identity->owner, $this->epoch, $fence, (string) $order->get_id(), $run, 'confirmed', $evidence );
 	}
 
 	private function assertOrder( WC_Order $order, array $reviewedOrder ): void {

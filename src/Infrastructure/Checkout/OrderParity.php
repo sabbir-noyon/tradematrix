@@ -23,6 +23,27 @@ use WC_Shipping_Rate;
 
 final class OrderParity {
 
+	/** Resolve the same selected rates that WooCommerce copies to checkout orders. */
+	public function fromNativeCart( WC_Cart $cart, string $currency, int $scale ): array {
+		$rates = [];
+		if ( $cart->needs_shipping() ) {
+			$chosen = WC()->session?->get( 'chosen_shipping_methods' );
+			$packages = WC()->shipping()->get_packages();
+			if ( ! is_array( $chosen ) || [] === $packages ) {
+				throw new InvalidArgumentException( 'Native checkout shipping is incomplete.' );
+			}
+			foreach ( $packages as $index => $package ) {
+				$key = $chosen[ $index ] ?? null;
+				$rate = is_string( $key ) ? ( $package['rates'][ $key ] ?? null ) : null;
+				if ( ! $rate instanceof WC_Shipping_Rate ) {
+					throw new InvalidArgumentException( 'Native checkout shipping is incomplete.' );
+				}
+				$rates[] = $rate;
+			}
+		}
+		return $this->fromCart( $cart, $currency, $scale, $rates );
+	}
+
 	/** Capture server-owned amounts immediately after native cart calculation. */
 	public function fromCart( WC_Cart $cart, string $currency, int $scale, array $selectedRates = [] ): array {
 		$lines = [];

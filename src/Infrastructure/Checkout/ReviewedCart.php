@@ -63,6 +63,20 @@ final readonly class ReviewedCart {
 		return $store->claim( $reference, $this->identity->owner, $this->epoch, $channel, $this->revision, $this->cartDigest, $this->material, $this->shopper );
 	}
 
+	public function orderProjection( WC_Cart $cart ): array {
+		return ( new OrderParity() )->fromNativeCart( $cart, $this->shopper['binding']['currency'], $this->shopper['binding']['decimals'] );
+	}
+
+	public function assertDraft( QuoteStore $store, QuoteReference $reference, string $fence, self $claimed, WC_Order $order ): void {
+		$this->assertMatchesClaim( $claimed );
+		// Native tax calculation can save before setting final order aggregates.
+		if ( $order->get_customer_id( 'edit' ) !== $this->shopper['actor'] ) {
+			throw new UnexpectedValueException( 'The checkout order does not belong to the verified shopper.' );
+		}
+		ReviewLineIdentity::assertMatches( $order, $this->nativeLines, $this->shopper['binding']['decimals'] );
+		$store->assertUnboundClaim( $reference, $this->identity->owner, $this->epoch, $this->revision, $fence, $this->shopper );
+	}
+
 	public function assertMatchesClaim( self $claimed ): void {
 		if ( ! hash_equals( $this->identity->owner, $claimed->identity->owner )
 			|| ! hash_equals( $this->epoch, $claimed->epoch )
@@ -110,7 +124,14 @@ final readonly class ReviewedCart {
 	}
 
 	private function assertOrder( WC_Order $order, array $reviewedOrder ): void {
-		if ( $order->get_id() < 1 || $order->get_customer_id( 'edit' ) !== $this->shopper['actor'] ) {
+		if ( $order->get_id() < 1 ) {
+			throw new UnexpectedValueException( 'The checkout order has not been persisted.' );
+		}
+		$this->assertOrderMaterials( $order, $reviewedOrder );
+	}
+
+	private function assertOrderMaterials( WC_Order $order, array $reviewedOrder ): void {
+		if ( $order->get_customer_id( 'edit' ) !== $this->shopper['actor'] ) {
 			throw new UnexpectedValueException( 'The checkout order does not belong to the verified shopper.' );
 		}
 		( new OrderParity() )->assertMatches( $order, $reviewedOrder, $this->shopper['binding']['decimals'] );

@@ -15,18 +15,22 @@ use RuntimeException;
 use SabbirTechLabs\TradeMatrix\Domain\Checkout\NativeAmount;
 use SabbirTechLabs\TradeMatrix\Domain\Checkout\QuoteReference;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Checkout\QuoteStore;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Checkout\ReviewedCart;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Checkout\ReviewLineIdentity;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Checkout\ReviewTransport;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Connection;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Tables;
 use Throwable;
 use WC_Cart;
 use WC_Order;
+use WC_Order_Item_Product;
 use WP_Error;
 use WP_REST_Request;
 use WP_REST_Response;
 
 final class CheckoutGuard {
 	private const ERROR = 'tmx_cart_checkout_unavailable';
+	private const HELD_DRAFT = '_tmx_held_checkout_fence_v1';
 
 	/** @var array<int, bool> Whether the matching Checkout callback was stopped. */
 	private array $checkoutRequests = [];
@@ -36,6 +40,10 @@ final class CheckoutGuard {
 	private array $finalRequests = [];
 	/** @var array<int, true> Affected classification cannot be cleared by a later cart change. */
 	private array $affectedFinalRequests = [];
+	/** @var array<int, array{ReviewedCart, QuoteReference, string, array}> */
+	private array $draftClaims = [];
+	/** @var array<int, WC_Order> Exact native objects eligible for the first draft save. */
+	private array $draftOrders = [];
 	private bool $affectedClassic = false;
 
 	/** @var list<int> Scope includes separate callbacks in REST batches. */
@@ -54,7 +62,11 @@ final class CheckoutGuard {
 		add_action( 'woocommerce_before_checkout_process', $this->beforeClassicValidation(...), PHP_INT_MAX, 0 );
 		add_action( 'woocommerce_after_checkout_validation', $this->afterClassicValidation(...), PHP_INT_MAX, 2 );
 		add_action( 'woocommerce_checkout_create_order', $this->assertClassicCheckout(...), PHP_INT_MAX, 0 );
-		add_action( 'woocommerce_checkout_create_order_line_item', $this->assertBeforeOrderLines(...), PHP_INT_MIN, 0 );
+		add_action( 'woocommerce_checkout_create_order_line_item', $this->beforeOrderLineSave(...), PHP_INT_MAX, 4 );
+		add_action( 'woocommerce_before_order_object_save', $this->assertBeforeDraftSave(...), PHP_INT_MAX, 1 );
+		add_action( 'woocommerce_store_api_checkout_order_created', $this->holdBoundDraft(...), PHP_INT_MIN, 1 );
+		add_action( 'woocommerce_store_api_checkout_order_processed', $this->assertUnprotectedPayment(...), PHP_INT_MIN, 1 );
+		add_action( 'woocommerce_before_pay_action', $this->assertUnprotectedPayment(...), PHP_INT_MIN, 1 );
 		add_filter( 'rest_request_before_callbacks', $this->beginRestCallback(...), 10, 3 );
 		add_filter( 'rest_request_after_callbacks', $this->finishRestCallback(...), PHP_INT_MAX, 3 );
 		add_action( 'woocommerce_cart_loaded_from_session', $this->assertStoreCartTotals(...), PHP_INT_MAX );
@@ -114,6 +126,7 @@ final class CheckoutGuard {
 		unset( $this->preparation[ $key ] );
 		unset( $this->finalRequests[ $key ] );
 		unset( $this->affectedFinalRequests[ $key ] );
+		unset( $this->draftClaims[ $key ], $this->draftOrders[ $key ] );
 		if ( ! $blocked ) {
 			return $response;
 		}
@@ -155,7 +168,14 @@ final class CheckoutGuard {
 				$expected = $request->get_param( 'expected_total' );
 				$actual = NativeAmount::minor( (string) $cart->get_total( 'edit' ), wc_get_price_decimals() );
 				if ( is_string( $expected ) && $expected === $actual ) {
-					$this->claim( $cart, 'blocks', ReviewTransport::blocksReference( $request->get_param( 'extensions' ) ) );
+					$reference = ReviewTransport::blocksReference( $request->get_param( 'extensions' ) );
+					if ( defined( 'TRADEMATRIX_LOCAL_CHECKOUT_DRAFT_PROBE' ) && true === TRADEMATRIX_LOCAL_CHECKOUT_DRAFT_PROBE ) {
+						$review = $this->pricing->reviewedCart( $cart );
+						$projection = $review->orderProjection( $cart );
+						$this->draftClaims[ $key ] = [ $review, $reference, $this->claimReview( $review, 'blocks', $reference ), $projection ];
+						return;
+					}
+					$this->claim( $cart, 'blocks', $reference );
 				}
 			} catch ( Throwable $error ) {
 				// The final hold is identical for rejected and claimed requests.
@@ -164,19 +184,100 @@ final class CheckoutGuard {
 		$this->stopStoreCheckout( $key );
 	}
 
-	public function assertBeforeOrderLines(): void {
+	public function beforeOrderLineSave( mixed $item, string $cartKey, array $line, WC_Order $order ): void {
 		$key = end( $this->dispatches );
 		if ( false !== $key && isset( $this->finalRequests[ $key ] )
 			&& ( isset( $this->affectedFinalRequests[ $key ] ) || $this->currentCartAffected() ) ) {
-			$this->stopStoreCheckout( $key );
+			if ( ! $item instanceof WC_Order_Item_Product || ! isset( $this->draftClaims[ $key ] )
+				|| 0 !== $order->get_id() || ! $order->has_status( 'checkout-draft' )
+				|| 'store-api' !== $order->get_created_via( 'edit' )
+				|| ( isset( $this->draftOrders[ $key ] ) && $this->draftOrders[ $key ] !== $order ) ) {
+				$this->stopStoreCheckout( $key );
+			}
+			$this->draftOrders[ $key ] = $order;
+			$order->update_meta_data( self::HELD_DRAFT, hash( 'sha256', $this->draftClaims[ $key ][2] ) );
+			ReviewLineIdentity::record( $item, $cartKey );
+		}
+	}
+
+	public function assertBeforeDraftSave( WC_Order $order ): void {
+		$key = end( $this->dispatches );
+		if ( false === $key || ! isset( $this->affectedFinalRequests[ $key ] ) ) {
+			return;
+		}
+		if ( ( $this->draftOrders[ $key ] ?? null ) !== $order || ! $order->has_status( 'checkout-draft' )
+			|| 'store-api' !== $order->get_created_via( 'edit' )
+			|| ! isset( $this->draftClaims[ $key ] )
+			|| $order->get_meta( self::HELD_DRAFT, true, 'edit' ) !== hash( 'sha256', $this->draftClaims[ $key ][2] ) ) {
+			$this->stopDraftSave( $key );
+		}
+		$cart = WC()->cart;
+		if ( ! $cart instanceof WC_Cart ) {
+			$this->stopDraftSave( $key );
+		}
+		try {
+			[ $claimed, $reference, $fence ] = $this->draftClaims[ $key ];
+			$fresh = $this->pricing->reviewedCart( $cart );
+			$db = Connection::open();
+			try {
+				$fresh->assertDraft( new QuoteStore( $db, Tables::forSite() ), $reference, $fence, $claimed, $order );
+			} finally {
+				$db->close();
+			}
+		} catch ( Throwable $error ) {
+			$this->stopDraftSave( $key );
+		}
+	}
+
+	private function stopDraftSave( int $key ): never {
+		// Woo's save catches Exception. Prevent a rejected write from continuing as a successful save.
+		$this->checkoutRequests[ $key ] = true;
+		throw new \Error( esc_html( self::message() ) );
+	}
+
+	public function holdBoundDraft( WC_Order $order ): void {
+		$key = end( $this->dispatches );
+		if ( false === $key || ! isset( $this->affectedFinalRequests[ $key ] ) ) {
+			return;
+		}
+		try {
+			$cart = WC()->cart;
+			if ( $cart instanceof WC_Cart && ( $this->draftOrders[ $key ] ?? null ) === $order
+				&& isset( $this->draftClaims[ $key ] ) && $order->get_id() > 0 && null === $order->get_last_save_error() ) {
+				[ $claimed, $reference, $fence, $projection ] = $this->draftClaims[ $key ];
+				$persisted = new WC_Order( $order->get_id() );
+				if ( ! $persisted->has_status( 'checkout-draft' ) || 'store-api' !== $persisted->get_created_via( 'edit' )
+					|| $persisted->get_meta( self::HELD_DRAFT, true, 'edit' ) !== hash( 'sha256', $fence ) ) {
+					$this->stopStoreCheckout( $key );
+				}
+				$fresh = $this->pricing->reviewedCart( $cart );
+				$db = Connection::open();
+				try {
+					$fresh->bindOrder( new QuoteStore( $db, Tables::forSite() ), $reference, $fence, $claimed, $persisted, $projection );
+				} finally {
+					$db->close();
+				}
+			}
+		} catch ( Throwable $error ) {
+			// Preserve any persisted draft and its unresolved fence for reconciliation.
+		}
+		$this->stopStoreCheckout( $key );
+	}
+
+	public function assertUnprotectedPayment( WC_Order $order ): void {
+		if ( '' !== $order->get_meta( self::HELD_DRAFT, true, 'edit' ) ) {
+			throw new RuntimeException( esc_html( self::message() ) );
 		}
 	}
 
 	private function claim( WC_Cart $cart, string $channel, QuoteReference $reference ): void {
-		$review = $this->pricing->reviewedCart( $cart );
+		$this->claimReview( $this->pricing->reviewedCart( $cart ), $channel, $reference );
+	}
+
+	private function claimReview( ReviewedCart $review, string $channel, QuoteReference $reference ): string {
 		$db = Connection::open();
 		try {
-			$review->claim( new QuoteStore( $db, Tables::forSite() ), $channel, $reference );
+			return $review->claim( new QuoteStore( $db, Tables::forSite() ), $channel, $reference );
 		} finally {
 			$db->close();
 		}

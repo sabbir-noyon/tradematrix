@@ -126,6 +126,29 @@ final class QuoteStore {
 		$this->advance( $quote, $owner, $epoch, $revision, $fence, $orderId, $shopper, true );
 	}
 
+	public function assertUnboundClaim( QuoteReference $quote, string $owner, string $epoch, string $revision, string $fence, array $shopper ): void {
+		if ( 32 !== strlen( $fence ) ) {
+			throw new InvalidArgumentException( 'Invalid checkout authority.' );
+		}
+		$this->withAuthority(
+			$owner,
+			$epoch,
+			$revision,
+			$shopper,
+			function () use ( $quote, $owner, $epoch, $revision, $fence ): void {
+				$this->requireOwner( $owner, $fence );
+				$row = $this->db->row(
+					"SELECT 1 FROM {$this->quotes} WHERE quote_digest = ? AND owner_digest = ? AND epoch = ? AND claim_revision = ?
+					AND fence = ? AND state = 'claimed' AND order_id IS NULL FOR UPDATE",
+					[ $quote->digest(), $owner, $epoch, $revision, $fence ]
+				);
+				if ( null === $row ) {
+					throw new UnexpectedValueException( 'The checkout claim is no longer current.' );
+				}
+			}
+		);
+	}
+
 	/**
 	 * Release an attempt only after independently proving its writer is drained
 	 * and no native order or payment exists. Retain the consumed quote and fence.

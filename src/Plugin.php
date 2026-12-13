@@ -14,6 +14,7 @@ use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Connection;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Schema;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Tables;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Rules\WooBindingObserver;
+use SabbirTechLabs\TradeMatrix\Infrastructure\WooCommerce\CatalogPreview;
 use SabbirTechLabs\TradeMatrix\Rest\Routes;
 use Throwable;
 
@@ -68,6 +69,7 @@ final class Plugin {
 			( new ReviewPresenter( $cartPricing ) )->register();
 		}
 		( new CheckoutGuard( $cartPricing ) )->register();
+		( new CatalogPreview() )->register();
 		if ( defined( 'WP_CLI' ) && WP_CLI && class_exists( Commands::class ) ) {
 			Commands::register();
 		}

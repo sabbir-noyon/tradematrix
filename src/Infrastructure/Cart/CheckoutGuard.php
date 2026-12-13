@@ -65,6 +65,7 @@ final class CheckoutGuard {
 		add_action( 'woocommerce_before_checkout_process', $this->beforeClassicValidation(...), PHP_INT_MAX, 0 );
 		add_action( 'woocommerce_after_checkout_validation', $this->afterClassicValidation(...), PHP_INT_MAX, 2 );
 		add_action( 'woocommerce_checkout_create_order', $this->assertClassicCheckout(...), PHP_INT_MAX, 0 );
+		add_action( 'woocommerce_checkout_order_processed', $this->assertClassicCheckout(...), PHP_INT_MIN, 0 );
 		add_action( 'woocommerce_checkout_create_order_line_item', $this->beforeOrderLineSave(...), PHP_INT_MAX, 4 );
 		add_action( 'woocommerce_before_order_object_save', $this->assertBeforeDraftSave(...), PHP_INT_MAX, 1 );
 		add_action( 'woocommerce_store_api_checkout_order_created', $this->holdBoundDraft(...), PHP_INT_MIN, 1 );
@@ -82,7 +83,7 @@ final class CheckoutGuard {
 	}
 
 	public function beforeClassicValidation(): void {
-		$this->affectedClassic = $this->currentCartAffected();
+		$this->affectedClassic = $this->affectedClassic || $this->currentCartAffected();
 		if ( ! $this->isClassicClaimRequest() ) {
 			$this->assertClassicCheckout();
 		}
@@ -90,7 +91,9 @@ final class CheckoutGuard {
 
 	public function afterClassicValidation( array $data, WP_Error $errors ): void {
 		$cart = WC()->cart;
-		if ( $cart instanceof WC_Cart && $this->pricing->affected( $cart ) && ! $errors->has_errors() && $this->isClassicClaimRequest() ) {
+		$affected = $cart instanceof WC_Cart && $this->pricing->affected( $cart );
+		$this->affectedClassic = $this->affectedClassic || $affected;
+		if ( $affected && ! $errors->has_errors() && $this->isClassicClaimRequest() ) {
 			try {
 				// phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Native Woo verifies the request before validation. The field parser validates the exact opaque reference format.
 				$this->claim( $cart, 'classic', ReviewTransport::classicReference( $_POST ) );
@@ -103,7 +106,8 @@ final class CheckoutGuard {
 
 	public function assertClassicCheckout(): void {
 		if ( $this->affectedClassic || $this->currentCartAffected() ) {
-			// Core catches this before saving or paying the order, including orders that require no payment.
+			$this->affectedClassic = true;
+			// Core catches this before either payment branch, including zero-payable completion.
 			throw new RuntimeException( esc_html( self::message() ) );
 		}
 	}

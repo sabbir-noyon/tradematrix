@@ -2,3 +2,5 @@
 /tools/php-compatibility/vendor/
 /.phpunit.cache/
 /.playwright-mcp/
+
+/node_modules/

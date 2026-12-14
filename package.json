@@ -1,0 +1,15 @@
+{
+  "name": "tradematrix-admin",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "node tools/build-admin.mjs",
+    "check:types": "tsc --noEmit",
+    "test": "node --disable-warning=ExperimentalWarning --test tests/Unit/admin-transport.test.mjs"
+  },
+  "devDependencies": {
+    "@types/react": "18.3.31",
+    "esbuild": "0.25.12",
+    "typescript": "5.9.3"
+  }
+}

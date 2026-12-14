@@ -14,6 +14,7 @@
 	--tmx-error-bg: #fae8e4;
 	--tmx-success: #24563d;
 	--tmx-success-bg: #e4f0e9;
+	--tmx-control-height: 42px;
 	color: var(--tmx-ink);
 	font: 1rem/1.55 Aptos, "Segoe UI", system-ui, sans-serif;
 	margin: 18px 20px 32px 0;
@@ -36,8 +37,8 @@
 #tradematrix-admin a { color: var(--tmx-dark-copper); text-underline-offset: .2em; }
 #tradematrix-admin nav a:hover { text-decoration: underline; }
 #tradematrix-admin h1,#tradematrix-admin h2,#tradematrix-admin h3 { font-family: "Aptos Display", Aptos, "Segoe UI", system-ui, sans-serif; color: inherit; line-height: 1.2; margin: 0; }
-#tradematrix-admin h1 { font-size: clamp(1.9rem, 3.6vw, 2.9rem); letter-spacing: -.04em; margin-bottom: 22px; }
-#tradematrix-admin h2 { font-size: 1.25rem; margin-bottom: .5em; }
+#tradematrix-admin h1 { font-size: clamp(1.75rem, 2.8vw, 2.5rem); font-weight: 650; letter-spacing: -.025em; margin-bottom: 18px; }
+#tradematrix-admin h2 { font-size: 1.25rem; font-weight: 650; margin-bottom: .4em; }
 #tradematrix-admin h3 { font-size: 1.05rem; }
 #tradematrix-admin p,#tradematrix-admin li { font-size: inherit; }
 #tradematrix-admin p { margin: 0 0 .65rem; }
@@ -46,27 +47,34 @@
 #tradematrix-admin #tmx-workspace { padding: clamp(12px, 2.6vw, 32px); min-width: 0; }
 #tradematrix-admin .tmx-flow { display: grid; gap: 12px; min-width: 0; }
 #tradematrix-admin .tmx-flow > :where(p, ol, ul, dl, fieldset) { margin-block: 0; }
-#tradematrix-admin .tmx-layout { display: grid; grid-template-columns: minmax(0, 2.45fr) minmax(0, 1fr); align-items: start; gap: 16px; min-width: 0; }
+#tradematrix-admin .tmx-layout { display: grid; grid-template-columns: minmax(0, 2.45fr) minmax(0, 1fr); align-items: start; gap: clamp(14px, 1.5vw, 22px); min-width: 0; }
 #tradematrix-admin .tmx-layout > * { min-width: 0; }
 #tradematrix-admin .tmx-panel { min-width: 0; padding: clamp(12px, 2vw, 22px); background: var(--tmx-surface); border: 1px solid var(--tmx-line); border-radius: 8px; }
 #tradematrix-admin .tmx-inspector { background: #fbf7f2; border-color: #decec2; }
-#tradematrix-admin .tmx-readiness { background: var(--tmx-ink); color: var(--tmx-surface); display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 24px; padding: clamp(16px, 3vw, 30px); border-radius: 8px; }
-#tradematrix-admin .tmx-readiness dt { color: #f3e7dc; }
-#tradematrix-admin .tmx-readiness dl { border-inline-start: 1px solid #b4aaa2; padding-inline-start: 24px; }
+#tradematrix-admin .tmx-readiness { background: var(--tmx-ink); color: var(--tmx-surface); display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 16px 24px; padding: clamp(16px, 2vw, 24px); border-radius: 8px; }
+#tradematrix-admin .tmx-readiness p { color: var(--tmx-tint); margin: 0; max-inline-size: 45ch; }
+#tradematrix-admin .tmx-readiness dt { color: var(--tmx-tint); font-size: .875rem; }
+#tradematrix-admin .tmx-readiness dd { margin: 0; }
+#tradematrix-admin .tmx-readiness dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr)); gap: 8px 14px; border-inline-start: 1px solid #b4aaa2; padding-inline-start: 18px; }
 #tradematrix-admin dl { margin: 0; }
 #tradematrix-admin dt { font-weight: 650; }
 #tradematrix-admin dd { margin: 0 0 8px; overflow-wrap: anywhere; }
 #tradematrix-admin .tmx-money,#tradematrix-admin td,#tradematrix-admin dd { font-variant-numeric: tabular-nums; }
-#tradematrix-admin .tmx-page-heading,#tradematrix-admin .tmx-actions,#tradematrix-admin .tmx-rule-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-#tradematrix-admin .tmx-page-heading { align-items: baseline; justify-content: space-between; }
-#tradematrix-admin .tmx-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+#tradematrix-admin .tmx-page-heading,#tradematrix-admin .tmx-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+#tradematrix-admin .tmx-page-heading { justify-content: space-between; }
+#tradematrix-admin .tmx-page-heading > div { min-width: 0; }
+#tradematrix-admin .tmx-page-heading p { margin: 0; }
+#tradematrix-admin .tmx-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: start; gap: 12px; }
+#tradematrix-admin .tmx-field-action-row { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+#tradematrix-admin .tmx-register { container-type: inline-size; }
+#tradematrix-admin .tmx-rule-filters { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto; align-items: end; gap: 10px 12px; }
 #tradematrix-admin fieldset { min-inline-size: 0; margin: 0; padding: 12px; border: 1px solid var(--tmx-line); border-radius: 6px; }
 #tradematrix-admin legend { font-weight: 700; padding-inline: 4px; }
 #tradematrix-admin label { display: grid; gap: 4px; min-width: 0; font-weight: 600; }
 #tradematrix-admin label:has(> input[type="checkbox"]),#tradematrix-admin label:has(> input[type="radio"]) { display: flex; align-items: baseline; gap: 10px; }
 #tradematrix-admin select,#tradematrix-admin textarea,
 #tradematrix-admin input:not([type="checkbox"],[type="radio"],[type="hidden"]) {
-	font: inherit; color: var(--tmx-ink); width: 100%; max-width: 100%; min-height: 42px;
+	font: inherit; color: var(--tmx-ink); width: 100%; max-width: 100%; min-height: var(--tmx-control-height);
 	padding: 7px 10px; margin: 0; border: 1px solid var(--tmx-control); border-radius: 5px;
 }
 #tradematrix-admin select { padding-inline-end: 26px; }
@@ -74,7 +82,7 @@
 #tradematrix-admin input[aria-invalid="true"],#tradematrix-admin select[aria-invalid="true"] { border: 2px solid var(--tmx-error); }
 #tradematrix-admin :is(button, .tmx-button) {
 	background: var(--tmx-surface); color: var(--tmx-dark-copper); padding: 7px 13px; border: 1px solid var(--tmx-control);
-	border-radius: 6px; min-height: 38px; font: inherit; font-weight: 650; cursor: pointer;
+	border-radius: 6px; min-height: var(--tmx-control-height); font: inherit; font-weight: 650; cursor: pointer;
 }
 #tradematrix-admin :is(button, .tmx-button):hover { background: var(--tmx-tint); }
 #tradematrix-admin .tmx-primary { color: #fff; background: var(--tmx-copper); border-color: var(--tmx-copper); }
@@ -86,6 +94,17 @@
 #tradematrix-admin .tmx-skip:focus { transform: none; }
 #tradematrix-admin .tmx-table-region { max-width: 100%; min-width: 0; position: relative; overflow-x: auto; }
 #tradematrix-admin .tmx-table-region:focus-visible { outline-offset: -3px; }
+#tradematrix-admin .tmx-rule-table { gap: 6px; }
+#tradematrix-admin .tmx-rule-table table { min-width: 28rem; }
+#tradematrix-admin .tmx-rule-table .tmx-rule-scroll-hint { display: none; margin: 0; color: var(--tmx-muted); font-size: .875rem; }
+@container (width < 28rem) {
+	#tradematrix-admin .tmx-rule-filters { grid-template-columns: minmax(0, 1fr); }
+	#tradematrix-admin .tmx-rule-table .tmx-rule-scroll-hint { display: block; }
+	#tradematrix-admin .tmx-rule-table :is(th, td):last-child {
+		position: sticky; inset-inline-end: 0; z-index: 1; border-inline-start: 1px solid var(--tmx-line);
+	}
+	#tradematrix-admin .tmx-rule-table td:last-child { background: var(--tmx-surface); }
+}
 #tradematrix-admin table { border-collapse: collapse; text-align: start; width: 100%; }
 #tradematrix-admin th,#tradematrix-admin td { text-align: start; padding: 9px 10px; border-bottom: 1px solid var(--tmx-line); vertical-align: top; }
 #tradematrix-admin thead th { background: #f4f0ec; }
@@ -108,8 +127,9 @@
 	#tradematrix-admin .tmx-readiness dl { border-inline-start: 0; border-top: 1px solid #b4aaa2; padding: 12px 0 0; }
 }
 @media (max-width: 600px) {
-	#tradematrix-admin { margin: 10px 10px 24px 0; }
+	#tradematrix-admin { --tmx-control-height: 44px; margin: 10px 10px 24px 0; }
+	#tradematrix-admin nav { column-gap: 10px; }
+	#tradematrix-admin nav a { font-size: .9375rem; padding-inline: 2px; }
 	#tradematrix-admin .tmx-rule-tier .tmx-fields,#tradematrix-admin .tmx-fields { grid-template-columns: minmax(0,1fr); }
-	#tradematrix-admin .tmx-table-region table { min-width: 450px; }
-	#tradematrix-admin :is(button,.tmx-button) { min-height: 44px; }
+	#tradematrix-admin .tmx-sim-candidates table { min-width: 28rem; }
 }

@@ -120,7 +120,7 @@ export function Groups({ links, access, lookup, active }: ModulesProps) {
                 <h2 id="tmx-group-review">{__('Customer membership', 'tradematrix')}</h2>
                 <p>{__('Enter a WordPress user ID to read that customer’s current wholesale group.', 'tradematrix')}</p>
                 {links.users && <p><a href={links.users}>{__('Open WordPress Users', 'tradematrix')}</a></p>}
-                <form className="tmx-fields" onSubmit={(event) => { event.preventDefault(); void load(customer); }}>
+                <form className="tmx-fields tmx-field-action-row" onSubmit={(event) => { event.preventDefault(); void load(customer); }}>
                     <label htmlFor="tmx-group-customer">
                         {__('Customer user ID', 'tradematrix')}
                         <input id="tmx-group-customer" inputMode="numeric" required pattern="[1-9][0-9]{0,18}"
@@ -158,7 +158,7 @@ export function Groups({ links, access, lookup, active }: ModulesProps) {
                                 {__('A membership operation is unresolved. Assignments are paused for this customer.', 'tradematrix')}
                             </p>
                         ) : (
-                            <div className="tmx-fields">
+                            <div className="tmx-fields tmx-field-action-row">
                                 <label htmlFor="tmx-group-selection">
                                     {__('Assign group', 'tradematrix')}
                                     <select id="tmx-group-selection" value={group} disabled={busy || retry !== null}

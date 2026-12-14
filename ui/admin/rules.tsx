@@ -418,17 +418,20 @@ export function Rules({links, lookup, active = true}: ModulesProps) {
 	const actions: RuleAction[] = current?.rule.body.status === 'archived' ? ['clone']
 		: current?.rule.body.status === 'active' ? ['clone', 'disable', 'archive'] : ['clone', 'enable', 'archive'];
 
+	const heading = (
+		<div className="tmx-page-heading">
+			<div>
+				<h2 id="tmx-rules-heading" ref={headingRef} tabIndex={-1}>
+					{editor ? (editor.original ? __('Edit pricing rule') : __('New pricing rule')) : __('Rule register')}
+				</h2>
+				<p>{editor ? __('Set eligibility and the price adjustment for each quantity break.') : __('Manage who qualifies, where a rule applies and which price wins.')}</p>
+			</div>
+			{!editor && <button type="button" className="button tmx-primary" disabled={locked || listBusy || !list} onClick={() => startEdit(null)}>{__('New rule')}</button>}
+		</div>
+	);
+
 	return (
 		<section className="tmx-flow" aria-labelledby="tmx-rules-heading">
-			<div className="tmx-page-heading">
-				<div>
-					<h2 id="tmx-rules-heading" ref={headingRef} tabIndex={-1}>
-						{editor ? (editor.original ? __('Edit pricing rule') : __('New pricing rule')) : __('Rule register')}
-					</h2>
-					<p>{editor ? __('Set eligibility and the price adjustment for each quantity break.') : __('Manage who qualifies, where a rule applies and which price wins.')}</p>
-				</div>
-				{!editor && <button type="button" className="button tmx-primary" disabled={locked || listBusy || !list} onClick={() => startEdit(null)}>{__('New rule')}</button>}
-			</div>
 			{notice && <p className="tmx-success" role="status">{notice}</p>}
 			{(validation || error) && (
 				<p id="tmx-rule-validation" className="tmx-notice tmx-error" ref={errorRef} role="alert" tabIndex={-1}>
@@ -445,6 +448,7 @@ export function Rules({links, lookup, active = true}: ModulesProps) {
 			{editor ? (
 				<div className="tmx-layout">
 					<form className="tmx-panel tmx-flow" noValidate onSubmit={(event) => { event.preventDefault(); save(); }}>
+						{heading}
 						{conflict && (
 							<section className="tmx-notice tmx-flow" aria-label={__('Save conflict')}>
 								<p>{__('Your edits have been retained. Review the current record before trying to save again.')}</p>
@@ -497,8 +501,9 @@ export function Rules({links, lookup, active = true}: ModulesProps) {
 				</div>
 			) : (
 				<div className="tmx-layout">
-					<div className="tmx-panel tmx-flow" aria-busy={listBusy}>
-						<form className="tmx-fields tmx-rule-filters" onSubmit={(event) => {
+					<div className="tmx-panel tmx-flow tmx-register" aria-busy={listBusy}>
+						{heading}
+						<form className="tmx-rule-filters" onSubmit={(event) => {
 							event.preventDefault();
 							setQuery({search: search.trim(), status: filter, page: 1});
 						}}>
@@ -517,26 +522,29 @@ export function Rules({links, lookup, active = true}: ModulesProps) {
 						{!listBusy && list && (
 							<Fragment>
 								{list.rules.length > 0 ? (
-									<div className="tmx-table-region" role="region" tabIndex={0} aria-label={__('Pricing rules register')}>
-										<table>
-											<caption className="screen-reader-text">{__('Pricing rules')}</caption>
-											<thead><tr><th scope="col">{__('Rule')}</th><th scope="col">{__('Status')}</th><th scope="col">{__('Priority')}</th><th scope="col">{__('Action')}</th></tr></thead>
-											<tbody>
-												{list.rules.map((rule) => (
-													<tr key={rule.id}>
-														<th scope="row">{rule.label}<small>#{rule.id}</small></th>
-														<td><span className="tmx-badge" data-status={rule.status}>{statusLabel(rule.status)}</span></td>
-														<td className="tmx-money">{rule.priority}</td>
-														<td><button type="button" className="button" aria-pressed={selected === rule.id} aria-label={__('Inspect rule') + ' ' + rule.label} disabled={locked} onClick={() => { clearFeedback(); setSelected(rule.id); }}>{__('Inspect')}</button></td>
-													</tr>
-												))}
-											</tbody>
-										</table>
+									<div className="tmx-flow tmx-rule-table">
+										<p id="tmx-rule-scroll-hint" className="tmx-rule-scroll-hint">{__('If columns are out of view, scroll horizontally.')}</p>
+										<div className="tmx-table-region" role="region" tabIndex={0} aria-describedby="tmx-rule-scroll-hint" aria-label={__('Pricing rules register')}>
+											<table>
+												<caption className="screen-reader-text">{__('Pricing rules')}</caption>
+												<thead><tr><th scope="col">{__('Rule')}</th><th scope="col">{__('Status')}</th><th scope="col">{__('Priority')}</th><th scope="col">{__('Action')}</th></tr></thead>
+												<tbody>
+													{list.rules.map((rule) => (
+														<tr key={rule.id}>
+															<th scope="row">{rule.label}<small>#{rule.id}</small></th>
+															<td><span className="tmx-badge" data-status={rule.status}>{statusLabel(rule.status)}</span></td>
+															<td className="tmx-money">{rule.priority}</td>
+															<td><button type="button" className="button" aria-pressed={selected === rule.id} aria-label={__('Inspect rule') + ' ' + rule.label} disabled={locked} onClick={() => { clearFeedback(); setSelected(rule.id); }}>{__('Inspect')}</button></td>
+														</tr>
+													))}
+												</tbody>
+											</table>
+										</div>
 									</div>
 								) : <p>{list.total === '0' ? __('No rules match the current filters.') : __('No rules are on this page.')}</p>}
 								<div className="tmx-actions" aria-label={__('Rule pagination')}>
 									<button type="button" className="button" disabled={query.page <= 1} onClick={() => setQuery({...query, page: query.page - 1})}>{__('Previous')}</button>
-									<span>{__('Page')} {query.page} · {list.total} {__('matching rules')}</span>
+									<span>{__('Page')} {query.page} · {list.total === '1' ? __('1 matching rule') : list.total + ' ' + __('matching rules')}</span>
 									<button type="button" className="button" disabled={!hasMore} onClick={() => setQuery({...query, page: query.page + 1})}>{__('Next')}</button>
 								</div>
 							</Fragment>

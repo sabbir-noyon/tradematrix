@@ -46,7 +46,8 @@ final class CatalogPreview {
 	}
 
 	public function admitPrivateResponse(): void {
-		if ( ! is_user_logged_in() || headers_sent() || is_feed() || is_embed()
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Strictly compare the server method with the only admitted method.
+		if ( 'GET' !== wp_unslash( $_SERVER['REQUEST_METHOD'] ?? '' ) || ! is_user_logged_in() || headers_sent() || is_feed() || is_embed()
 			|| wp_doing_ajax() || wp_is_serving_rest_request() || wp_is_block_theme()
 			|| ( defined( 'WP_CACHE' ) && WP_CACHE ) || wp_using_ext_object_cache()
 			|| ( defined( 'DONOTCACHEPAGE' ) && true !== DONOTCACHEPAGE )
@@ -77,7 +78,7 @@ final class CatalogPreview {
 				'tradematrix-catalog-estimate',
 				plugins_url( 'assets/js/catalog-estimate.js', dirname( __DIR__, 3 ) . '/tradematrix.php' ),
 				[ 'jquery' ],
-				'1',
+				'2',
 				true
 			);
 		}
@@ -104,14 +105,15 @@ final class CatalogPreview {
 			return;
 		}
 		$options = $this->estimate( $product, true );
-		if ( [] === $options || ! self::hasPrivateCacheControl() ) {
+		$encoded = wp_json_encode( $options );
+		if ( [] === $options || ! is_string( $encoded ) || ! self::hasPrivateCacheControl() ) {
 			return;
 		}
 		$this->singleRendered = true;
 		$initial = $options[ $product->get_id() ][0]['label'] ?? '';
 		printf(
 			'<section hidden data-tmx-private-catalog data-tmx-catalog="%1$s" data-product="%2$s" data-fallback="%6$s"><p><span>%3$s</span> <output data-tmx-catalog-price aria-live="polite">%4$s</output></p><p>%5$s</p><ul data-tmx-catalog-tiers></ul></section>',
-			esc_attr( wp_json_encode( $options, JSON_THROW_ON_ERROR ) ),
+			esc_attr( $encoded ),
 			esc_attr( (string) $product->get_id() ),
 			esc_html__( 'Wholesale estimate per unit', 'tradematrix' ),
 			esc_html( $initial ?: __( 'Choose an eligible item and quantity.', 'tradematrix' ) ),
@@ -146,13 +148,17 @@ final class CatalogPreview {
 				}
 			}
 			$taxBasis = self::taxBasis();
+			if ( $taxBasis[0] && ! in_array( $taxBasis[2], [ 'incl', 'excl' ], true ) ) {
+				return [];
+			}
 			$clock   = new DateTimeImmutable();
 			$catalog = new CanonicalCatalog();
 			$options = [];
 			foreach ( $leaves as $variation ) {
 				$item = $catalog->read( (string) $product->get_id(), null === $variation ? null : (string) $variation, $binding['decimals'] );
 				if ( ! $item->supported || ! $item->product->is_purchasable() || ! $item->product->is_in_stock()
-					|| ( null !== $variation && ! $item->product->variation_is_active() ) ) {
+					|| ( null !== $variation && ! $item->product->variation_is_active() )
+					|| ! self::hasCurrentSalePrice( $item, $binding['decimals'] ) ) {
 					continue;
 				}
 				$context = new PricingContext(
@@ -177,6 +183,23 @@ final class CatalogPreview {
 		}
 	}
 
+	private static function hasCurrentSalePrice( CanonicalItem $item, int $scale ): bool {
+		$product = $item->product;
+		if ( ! $product->get_date_on_sale_from( 'edit' ) && ! $product->get_date_on_sale_to( 'edit' ) ) {
+			return true;
+		}
+
+		// WooCommerce can evaluate sale dates before its scheduled job updates the active price.
+		$expected = $product->is_on_sale( 'edit' ) ? $product->get_sale_price( 'edit' ) : $product->get_regular_price( 'edit' );
+		if ( null === $item->basePrice || ! is_string( $expected ) ) {
+			return false;
+		}
+		try {
+			return Money::parse( $item->basePrice, $scale, true ) === Money::parse( $expected, $scale, true );
+		} catch ( \InvalidArgumentException $error ) {
+			return false;
+		}
+	}
 	private static function boundedIds( mixed $ids ): bool {
 		if ( ! is_array( $ids ) || count( $ids ) > self::VARIATION_LIMIT ) {
 			return false;

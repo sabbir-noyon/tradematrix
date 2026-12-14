@@ -23,6 +23,10 @@ Settings accepts `enabled` as a boolean and `acknowledge_binding` with a three-l
 
 Take the current epoch from a read and generate a UUID for each mutation. A retry of the same intent reuses the same UUID, epoch and payload. A committed receipt returns the original stable resource/version/revision even when the resource has progressed. Conflict responses require a fresh read. A 503 with an uncertain result requires retry with the same request ID or operator inspection, preserving the original operation identity.
 
+
+The rule list and detail responses include `current_binding` with the live verified currency and decimal precision, or `null` when the WooCommerce value cannot be verified against the primary database. The merchant workspace supplies an `expected_binding` object with exact `currency` and `decimals` on fixed-money creates and edits. An uncommitted operation with a different current binding returns `409 tmx_rule_binding_conflict`. Review the current binding and fixed amounts before issuing a new save. The precondition runs inside the existing locked mutation after any exact receipt match, so an exact committed retry can still return its prior result if the currency or decimal precision later changes. The expectation is part of the request digest. Legacy callers omitting the field retain their existing operation digest and save behavior.
+
+
 ## Monetary binding observation
 
 Currency and price-decimal changes through the normal WordPress option APIs

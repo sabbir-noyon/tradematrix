@@ -57,11 +57,11 @@ final class Routes {
 			'POST',
 			$rules,
 			static function ( int $actor, WP_REST_Request $request ) use ( $ruleService ): array|WP_Error {
-				$body = self::body( $request, [ 'epoch', 'request_id', 'rule' ] );
-				if ( ! is_array( $body ) || ! is_array( $body['rule'] ?? null ) ) {
+				$body = self::body( $request, [ 'epoch', 'request_id', 'rule', 'expected_binding' ] );
+				if ( ! is_array( $body ) || ! is_array( $body['rule'] ?? null ) || ! self::allowsBindingExpectation( $body ) ) {
 					return self::invalid();
 				}
-				return $ruleService->create( $actor, $body['epoch'], $body['request_id'], $body['rule'] );
+				return $ruleService->create( $actor, $body['epoch'], $body['request_id'], $body['rule'], $body['expected_binding'] ?? null );
 			}
 		);
 
@@ -70,11 +70,12 @@ final class Routes {
 			'PATCH',
 			$rules,
 			static function ( int $actor, WP_REST_Request $request ) use ( $ruleService ): array|WP_Error {
-				$body = self::body( $request, [ 'epoch', 'request_id', 'expected_version', 'rule' ] );
-				if ( ! is_array( $body ) || ! is_array( $body['rule'] ?? null ) || ! is_string( $body['expected_version'] ?? null ) ) {
+				$body = self::body( $request, [ 'epoch', 'request_id', 'expected_version', 'rule', 'expected_binding' ] );
+				if ( ! is_array( $body ) || ! is_array( $body['rule'] ?? null ) || ! is_string( $body['expected_version'] ?? null )
+					|| ! self::allowsBindingExpectation( $body ) ) {
 					return self::invalid();
 				}
-				return $ruleService->update( $actor, $body['epoch'], $body['request_id'], self::ruleId( $request ), $body['expected_version'], $body['rule'] );
+				return $ruleService->update( $actor, $body['epoch'], $body['request_id'], self::ruleId( $request ), $body['expected_version'], $body['rule'], $body['expected_binding'] ?? null );
 			}
 		);
 
@@ -199,6 +200,10 @@ final class Routes {
 				},
 			]
 		);
+	}
+
+	private static function allowsBindingExpectation( array $body ): bool {
+		return ! array_key_exists( 'expected_binding', $body ) || is_array( $body['expected_binding'] );
 	}
 
 	private static function pageNumber( mixed $value ): ?int {

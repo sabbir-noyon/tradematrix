@@ -31,8 +31,9 @@ final class RuleService {
 			throw RuleException::invalid( 'The requested rule filters are unsupported.' );
 		}
 
+		$live = WooBinding::current();
 		return $this->mutations->read(
-			static fn ( RuleStore $store, array $config ): array => self::metadata( $config ) + $store->summaries(
+			static fn ( RuleStore $store, array $config ): array => self::ruleReadMetadata( $store, $config, $live ) + $store->summaries(
 				$page,
 				$perPage,
 				null === $status ? null : RuleDefinition::STATUSES[ $status ],
@@ -43,9 +44,10 @@ final class RuleService {
 
 	public function get( int $actorId, string $id ): array {
 		$this->mutations->assertAuthorized( $actorId );
-		$id = self::input( static fn (): string => RuleDefinition::positiveId( $id ) );
+		$id   = self::input( static fn (): string => RuleDefinition::positiveId( $id ) );
+		$live = WooBinding::current();
 		return $this->mutations->read(
-			static fn ( RuleStore $store, array $config ): array => self::metadata( $config ) + array( 'rule' => self::requireRule( $store, $id ) )
+			static fn ( RuleStore $store, array $config ): array => self::ruleReadMetadata( $store, $config, $live ) + array( 'rule' => self::requireRule( $store, $id ) )
 		);
 	}
 
@@ -79,38 +81,40 @@ final class RuleService {
 		);
 	}
 
-	public function create( int $actorId, string $epoch, string $requestId, array $body ): array {
+	public function create( int $actorId, string $epoch, string $requestId, array $body, ?array $expectedBinding = null ): array {
 		$this->mutations->assertAuthorized( $actorId );
-		$input = self::input( static fn (): array => RuleDefinition::normalize( $body ) );
-		$live  = WooBinding::current();
+		$input           = self::input( static fn (): array => RuleDefinition::normalize( $body ) );
+		$expectedBinding = self::bindingExpectation( $input, $expectedBinding );
+		$live            = WooBinding::current();
 		return $this->run(
 			$actorId,
 			$epoch,
 			$requestId,
 			'POST /rules',
-			$input,
-			static function ( RuleStore $store, array $config ) use ( $input, $live ): array {
-				$binding = self::validateWrite( $store, $config, $live, $input );
+			null === $expectedBinding ? $input : array( 'rule' => $input, 'expected_binding' => $expectedBinding ),
+			static function ( RuleStore $store, array $config ) use ( $input, $live, $expectedBinding ): array {
+				$binding = self::validateWrite( $store, $config, $live, $input, null, $expectedBinding );
 				$id      = $store->insert( $input, $binding );
 				return self::result( $store, $config, $id, '1' );
 			}
 		);
 	}
 
-	public function update( int $actorId, string $epoch, string $requestId, string $id, string $expectedVersion, array $body ): array {
+	public function update( int $actorId, string $epoch, string $requestId, string $id, string $expectedVersion, array $body, ?array $expectedBinding = null ): array {
 		$this->mutations->assertAuthorized( $actorId );
 		self::validateReference( $id, $expectedVersion );
-		$input = self::input( static fn (): array => RuleDefinition::normalize( $body ) );
-		$live  = WooBinding::current();
+		$input           = self::input( static fn (): array => RuleDefinition::normalize( $body ) );
+		$expectedBinding = self::bindingExpectation( $input, $expectedBinding );
+		$live            = WooBinding::current();
 		return $this->run(
 			$actorId,
 			$epoch,
 			$requestId,
 			'PATCH /rules/{id}',
-			array( $id, $expectedVersion, $input ),
-			static function ( RuleStore $store, array $config ) use ( $id, $expectedVersion, $input, $live ): array {
+			null === $expectedBinding ? array( $id, $expectedVersion, $input ) : array( $id, $expectedVersion, $input, $expectedBinding ),
+			static function ( RuleStore $store, array $config ) use ( $id, $expectedVersion, $input, $live, $expectedBinding ): array {
 				self::expectedRule( $store, $id, $expectedVersion );
-				$binding = self::validateWrite( $store, $config, $live, $input, $id );
+				$binding = self::validateWrite( $store, $config, $live, $input, $id, $expectedBinding );
 				$version = RuleDefinition::increment( $expectedVersion );
 				$store->replace( $id, $expectedVersion, $version, $input, $binding );
 				return self::result( $store, $config, $id, $version );
@@ -216,10 +220,32 @@ final class RuleService {
 		);
 	}
 
-	private static function validateWrite( RuleStore $store, array $config, ?array $live, array $body, ?string $id = null ): ?array {
+	private static function bindingExpectation( array $input, ?array $expected ): ?array {
+		if ( null === $expected ) {
+			return null;
+		}
+		if ( ! RuleDefinition::hasFixedAmount( $input ) || count( $expected ) !== 2 || ! isset( $expected['currency'], $expected['decimals'] )
+			|| ! is_string( $expected['currency'] ) || ! preg_match( '/\A[A-Z]{3}\z/', $expected['currency'] )
+			|| ! in_array( $expected['decimals'], array( 0, 2, 3 ), true ) ) {
+			throw RuleException::invalid( 'Supply the exact currency and supported decimal precision for a fixed-money rule.' );
+		}
+		return array( 'currency' => $expected['currency'], 'decimals' => $expected['decimals'] );
+	}
+
+	private static function validateWrite(
+		RuleStore $store,
+		array $config,
+		?array $live,
+		array $body,
+		?string $id = null,
+		?array $expectedBinding = null
+	): ?array {
 		$fixed = RuleDefinition::hasFixedAmount( $body );
 		if ( $fixed || 'active' === $body['status'] ) {
 			$live = WooBinding::verified( $store, $live );
+			if ( null !== $expectedBinding && $expectedBinding !== $live ) {
+				throw new RuleException( 'tmx_rule_binding_conflict', 409, 'Store currency or precision changed. Review the current binding and the fixed amounts before saving.' );
+			}
 			if ( null !== $config['binding_pending_token'] || WooBinding::stored( $config ) !== $live ) {
 				throw RuleException::conflict( 'Review the store currency and precision before saving this rule.' );
 			}
@@ -270,6 +296,10 @@ final class RuleService {
 				RuleDefinition::positiveId( $expectedVersion );
 			}
 		);
+	}
+
+	private static function ruleReadMetadata( RuleStore $store, array $config, ?array $live ): array {
+		return self::metadata( $config ) + array( 'current_binding' => WooBinding::verified( $store, $live ) );
 	}
 
 	private static function metadata( array $config ): array {

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace SabbirTechLabs\TradeMatrix;
 
+use SabbirTechLabs\TradeMatrix\Admin\MerchantPage;
 use SabbirTechLabs\TradeMatrix\Admin\Notices;
 use SabbirTechLabs\TradeMatrix\Application\Security\Roles;
 use SabbirTechLabs\TradeMatrix\Admin\Commands;
@@ -64,6 +65,7 @@ final class Plugin {
 		if ( class_exists( Routes::class ) ) {
 			add_action( 'rest_api_init', [ Routes::class, 'register' ] );
 		}
+		( new MerchantPage( dirname( __DIR__ ) . '/tradematrix.php' ) )->register();
 		$cartPricing = new CartPricing();
 		if ( CartPricing::previewEnabled() ) {
 			$cartPricing->register();

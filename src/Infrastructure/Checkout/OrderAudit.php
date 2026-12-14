@@ -56,8 +56,7 @@ final class OrderAudit {
 			throw new UnexpectedValueException( 'Historical pricing evidence exceeds its storage limit.' );
 		}
 
-		$persistedItem->add_meta_data( self::META_KEY, $encoded );
-		$persistedItem->save_meta_data();
+		AuditMetadataProtection::native()->persistOriginal( $persistedItem, $encoded );
 		[ $savedOrder, $savedItem ] = $this->originalLine( $order, $item );
 		$saved = $this->stored( $savedItem );
 		if ( null === $saved || $saved['pricing']->fields() !== $fields || $saved['native_line'] !== $native
@@ -168,9 +167,9 @@ final class OrderAudit {
 	private function stored( WC_Order_Item_Product $item ): ?array {
 		$rows = [];
 		foreach ( $item->get_meta_data() as $row ) {
-			if ( self::META_KEY === $row->key ) {
-				// WooCommerce uses ID zero for virtual metadata returned by a read filter.
-				if ( ! is_int( $row->id ?? null ) || $row->id < 1 ) {
+			if ( AuditMetadataProtection::isOwnedKey( $row->key ) ) {
+				// Aliases and WooCommerce's virtual metadata rows cannot stand in for stored evidence.
+				if ( self::META_KEY !== $row->key || ! is_int( $row->id ?? null ) || $row->id < 1 ) {
 					throw new UnexpectedValueException( 'Stored historical pricing evidence is inconsistent.' );
 				}
 				$rows[] = $row->value;

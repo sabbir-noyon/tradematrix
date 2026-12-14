@@ -9,7 +9,7 @@ use SabbirTechLabs\TradeMatrix\Application\Security\Roles;
 use SabbirTechLabs\TradeMatrix\Admin\Commands;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Cart\CartPricing;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Cart\CheckoutGuard;
-use SabbirTechLabs\TradeMatrix\Infrastructure\Checkout\OrderAudit;
+use SabbirTechLabs\TradeMatrix\Infrastructure\Checkout\AuditMetadataProtection;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Checkout\ReviewPresenter;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Connection;
 use SabbirTechLabs\TradeMatrix\Infrastructure\Database\Schema;
@@ -71,11 +71,7 @@ final class Plugin {
 		}
 		( new CheckoutGuard( $cartPricing ) )->register();
 		( new CatalogPreview() )->register();
-		// Reserve historical evidence in WooCommerce's ordinary order item editor.
-		add_filter(
-			'woocommerce_hidden_order_itemmeta',
-			static fn ( array $keys ): array => in_array( OrderAudit::META_KEY, $keys, true ) ? $keys : [ ...$keys, OrderAudit::META_KEY ]
-		);
+		AuditMetadataProtection::native()->register();
 		if ( defined( 'WP_CLI' ) && WP_CLI && class_exists( Commands::class ) ) {
 			Commands::register();
 		}

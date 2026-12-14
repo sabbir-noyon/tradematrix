@@ -219,6 +219,17 @@ final class HistoricalPriceAuditTest extends TestCase {
 		yield 'boolean' => [ true ];
 	}
 
+	public function testRefusesAnAlreadyStoredReservedKeyAlias(): void {
+		[ $order, $item ] = $this->nativeLine();
+		$writer = new OrderAudit();
+		$audit  = HistoricalPriceAudit::fromDecision( $this->decision(), 2, false );
+		$writer->writeOnce( $order, $item, $audit );
+		WC_Order_Item_Product::$savedMeta[31][0]->key = strtoupper( OrderAudit::META_KEY ) . ' ';
+
+		$this->expectExceptionMessage( 'Stored historical pricing evidence is inconsistent.' );
+		$writer->writeOnce( $order, $item, $audit );
+	}
+
 	public function testRefusesDuplicatePersistedRows(): void {
 		[ $order, $item ] = $this->nativeLine();
 		$writer = new OrderAudit();

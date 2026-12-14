@@ -28,6 +28,8 @@ final class WC_Cart {
 
 final class WC_Order {}
 
+final class WP_REST_Request {}
+
 final readonly class WP_Error {
 	public function __construct( private bool $invalid = false ) {}
 

@@ -116,7 +116,8 @@ final class CheckoutGuard {
 		$key = spl_object_id( $request );
 		$direct = [] === $this->dispatches;
 		$this->dispatches[] = $key;
-		if ( ( $handler['callback'][0] ?? null ) instanceof Checkout ) {
+		$callback = $handler['callback'] ?? null;
+		if ( is_array( $callback ) && ( $callback[0] ?? null ) instanceof Checkout ) {
 			$this->checkoutRequests[ $key ] = false;
 			if ( $direct && $this->isPreparationRequest( $request ) ) {
 				$this->preparation[ $key ] = true;

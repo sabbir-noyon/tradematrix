@@ -37,6 +37,16 @@ final class ClassicCheckoutHoldTest extends TestCase {
 		self::assertTrue( $observed );
 	}
 
+	public function testOrdinaryRestClosurePassesThroughTheCheckoutGuard(): void {
+		$guard = new CheckoutGuard( new CartPricing() );
+		$request = new WP_REST_Request();
+		$handler = [ 'callback' => static fn () => [ 'ready' => true ] ];
+
+		self::assertNull( $guard->beginRestCallback( null, $handler, $request ) );
+		$response = ( $handler['callback'] )();
+		self::assertSame( $response, $guard->finishRestCallback( $response, $handler, $request ) );
+	}
+
 	public function testEarlierAffectedCartRemainsHeldWithNoCurrentCart(): void {
 		$this->registerGuard();
 		WC()->cart = new WC_Cart( [ true ] );

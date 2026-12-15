@@ -297,11 +297,14 @@ test('native selection changes invalidate the prior tier before the matching pur
 	form.variation.value = '12';
 	form.trigger('change', form.variation);
 	assert.equal(page.output.textContent, checking);
+	assert.equal(page.output.dataset.tmxPriceState, 'status');
 	form.trigger('show_variation', null, { variation_id: 12 }, true);
 	assert.equal(page.output.textContent, '$7.00');
+	assert.equal(page.output.dataset.tmxPriceState, 'amount');
 	form.quantity.value = '3';
 	form.trigger('change', form.quantity);
 	assert.equal(page.output.textContent, native);
+	assert.equal(page.output.dataset.tmxPriceState, 'status');
 	assert.deepEqual(page.tiers.children.map(cells), [['1–2', '$7.00'], ['3–10000', native]]);
 
 	form.variation.value = '13';
@@ -310,8 +313,10 @@ test('native selection changes invalidate the prior tier before the matching pur
 	form.trigger('change', form.variation);
 	form.trigger('show_variation', null, { variation_id: 13 }, true);
 	assert.equal(page.output.textContent, checking);
+	assert.equal(page.output.dataset.tmxPriceState, 'status');
 	assert.equal(page.table.hidden, true);
 	form.trigger('show_variation', null, { variation_id: 12 }, false);
 	assert.equal(page.output.textContent, fallback);
+	assert.equal(page.output.dataset.tmxPriceState, 'status');
 	assert.equal(page.tiers.children.length, 0);
 });

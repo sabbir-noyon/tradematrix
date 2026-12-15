@@ -127,8 +127,9 @@
 			removeFragment(view);
 		};
 
-		function announce(message) {
+		function announce(message, state = 'status') {
 			const text = message ?? fallback ?? '';
+			output.dataset.tmxPriceState = state;
 			if (output.textContent !== text) output.textContent = text;
 		}
 
@@ -163,7 +164,7 @@
 			}
 
 			const activeTier = rows.findLast((row) => row.minimum <= quantity);
-			announce(activeTier?.label ?? native);
+			announce(activeTier?.label ?? native, activeTier?.label ? 'amount' : 'status');
 			if (rows.length < 2) return;
 
 			const entries = rows.flatMap((row, index) => {

@@ -252,8 +252,15 @@ export function RuleFields({draft, update, binding, links, lookup, disabled, err
 			update({...draft, targetIds: [...ids, id].join(', ')});
 		}
 	};
-	const invalid = (field: InvalidField) => error?.field === field
-		? {'aria-invalid': true as const, 'aria-describedby': 'tmx-rule-validation'} : {};
+	const invalid = (field: InvalidField, helpId?: string) => {
+		if (error?.field !== field) {
+			return {'aria-describedby': helpId};
+		}
+		return {
+			'aria-invalid': true as const,
+			'aria-describedby': helpId ? helpId + ' tmx-rule-validation' : 'tmx-rule-validation',
+		};
+	};
 	const productTarget = draft.target === 'product';
 	const lookupAllowed = productTarget ? lookup?.products : lookup?.categories;
 	const nativeLink = productTarget ? links.products : links.categories;
@@ -292,7 +299,7 @@ export function RuleFields({draft, update, binding, links, lookup, disabled, err
 					<div className="tmx-flow">
 						<label>
 							{productTarget ? __('Product and variation IDs') : __('Product category IDs')}
-							<textarea rows={2} required value={draft.targetIds} aria-describedby="tmx-rule-target-help" onChange={(event) => update({...draft, targetIds: event.currentTarget.value})} {...invalid('targets')} />
+							<textarea rows={2} required value={draft.targetIds} onChange={(event) => update({...draft, targetIds: event.currentTarget.value})} {...invalid('targets', 'tmx-rule-target-help')} />
 						</label>
 						<p id="tmx-rule-target-help">{productTarget ? __('Separate IDs with commas. Product variations use their own IDs.') : __('Separate category IDs with commas.')}</p>
 						{lookupAllowed && <NativeLookup key={draft.target} kind={productTarget ? 'products' : 'categories'} enabled onSelect={appendTarget} />}

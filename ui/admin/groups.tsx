@@ -43,12 +43,21 @@ export function Groups({ links, access, lookup, active }: ModulesProps) {
     const unresolved = useRef<Assignment | null>(null);
     const busyRef = useRef(false);
     const confirmRef = useRef<HTMLDialogElement | null>(null);
+    const currentHeading = useRef<HTMLHeadingElement | null>(null);
+    const focusMembership = useRef(false);
 
     useEffect(() => {
         if (active === false && confirmRef.current?.open) confirmRef.current.close();
     }, [active]);
 
-    const load = async (id: string) => {
+    useEffect(() => {
+        if (membership && focusMembership.current) {
+            focusMembership.current = false;
+            if (active !== false) currentHeading.current?.focus();
+        }
+    }, [active, membership]);
+
+    const load = async (id: string, fromSearch = false) => {
         if (!/^[1-9][0-9]{0,18}$/.test(id) || busyRef.current) return;
         busyRef.current = true;
         setBusy(true);
@@ -57,8 +66,10 @@ export function Groups({ links, access, lookup, active }: ModulesProps) {
         setError(null);
         try {
             const current = await request<Membership>(`/customers/${id}/group`);
+            focusMembership.current = fromSearch;
             setMembership(current);
             setGroup(current.group);
+            setNotice(__('Membership loaded.', 'tradematrix'));
         } catch (failure) {
             setError(toRequestError(failure));
         } finally {
@@ -134,7 +145,7 @@ export function Groups({ links, access, lookup, active }: ModulesProps) {
                     </div>
                 </form>
                 <NativeLookup kind="users" enabled={!busy && retry === null && lookup?.users === true}
-                    onSelect={(id) => { setCustomer(id); void load(id); }} />
+                    onSelect={(id) => { setCustomer(id); void load(id, true); }} />
                 <div role="status">{busy ? __('Checking membership…', 'tradematrix') : notice}</div>
                 {error && <p className="tmx-notice" role="alert">{error.message}</p>}
                 {retry && (
@@ -147,7 +158,7 @@ export function Groups({ links, access, lookup, active }: ModulesProps) {
                 )}
                 {membership && (
                     <section className="tmx-flow" aria-labelledby="tmx-group-current">
-                        <h3 id="tmx-group-current">{__('Current membership', 'tradematrix')}</h3>
+                        <h3 id="tmx-group-current" tabIndex={-1} ref={currentHeading}>{__('Current membership', 'tradematrix')}</h3>
                         <dl>
                             <dt>{__('Customer ID', 'tradematrix')}</dt><dd>{membership.id}</dd>
                             <dt>{__('Group', 'tradematrix')}</dt><dd>{label(membership.group)}</dd>

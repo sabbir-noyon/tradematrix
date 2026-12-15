@@ -79,7 +79,7 @@
 }
 #tradematrix-admin select { padding-inline-end: 26px; }
 #tradematrix-admin input:is([type="checkbox"],[type="radio"]) { border-color: var(--tmx-control); }
-#tradematrix-admin input[aria-invalid="true"],#tradematrix-admin select[aria-invalid="true"] { border: 2px solid var(--tmx-error); }
+#tradematrix-admin :is(input, select, textarea)[aria-invalid="true"] { border: 2px solid var(--tmx-error); }
 #tradematrix-admin :is(button, .tmx-button) {
 	background: var(--tmx-surface); color: var(--tmx-dark-copper); padding: 7px 13px; border: 1px solid var(--tmx-control);
 	border-radius: 6px; min-height: var(--tmx-control-height); font: inherit; font-weight: 650; cursor: pointer;

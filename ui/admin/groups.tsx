@@ -44,6 +44,7 @@ export function Groups({ links, access, lookup, active }: ModulesProps) {
     const busyRef = useRef(false);
     const confirmRef = useRef<HTMLDialogElement | null>(null);
     const currentHeading = useRef<HTMLHeadingElement | null>(null);
+    const customerField = useRef<HTMLInputElement | null>(null);
     const focusMembership = useRef(false);
 
     useEffect(() => {
@@ -51,22 +52,23 @@ export function Groups({ links, access, lookup, active }: ModulesProps) {
     }, [active]);
 
     useEffect(() => {
-        if (membership && focusMembership.current) {
-            focusMembership.current = false;
-            if (active !== false) currentHeading.current?.focus();
-        }
-    }, [active, membership]);
+        if (busy || !focusMembership.current || (!membership && !error)) return;
+        focusMembership.current = false;
+        if (active === false) return;
+        if (membership) currentHeading.current?.focus();
+        else customerField.current?.focus();
+    }, [active, busy, error, membership]);
 
     const load = async (id: string, fromSearch = false) => {
         if (!/^[1-9][0-9]{0,18}$/.test(id) || busyRef.current) return;
         busyRef.current = true;
+        focusMembership.current = fromSearch;
         setBusy(true);
         setMembership(null);
         setNotice('');
         setError(null);
         try {
             const current = await request<Membership>(`/customers/${id}/group`);
-            focusMembership.current = fromSearch;
             setMembership(current);
             setGroup(current.group);
             setNotice(__('Membership loaded.', 'tradematrix'));
@@ -134,7 +136,7 @@ export function Groups({ links, access, lookup, active }: ModulesProps) {
                 <form className="tmx-fields tmx-field-action-row" onSubmit={(event) => { event.preventDefault(); void load(customer); }}>
                     <label htmlFor="tmx-group-customer">
                         {__('Customer user ID', 'tradematrix')}
-                        <input id="tmx-group-customer" inputMode="numeric" required pattern="[1-9][0-9]{0,18}"
+                        <input id="tmx-group-customer" ref={customerField} inputMode="numeric" required pattern="[1-9][0-9]{0,18}"
                             maxLength={19} value={customer} disabled={busy || retry !== null}
                             onChange={(event) => { setCustomer(event.currentTarget.value); setMembership(null); setError(null); setNotice(''); }} />
                     </label>

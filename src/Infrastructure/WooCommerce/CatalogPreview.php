@@ -42,7 +42,6 @@ final class CatalogPreview {
 		add_action( 'template_redirect', $this->admitPrivateResponse(...), 0 );
 		add_action( 'woocommerce_after_shop_loop_item_title', $this->archive(...), 11 );
 		add_action( 'woocommerce_single_product_summary', $this->single(...), 11 );
-		add_action( 'wp_enqueue_scripts', $this->enqueue(...), 20 );
 	}
 
 	public function admitPrivateResponse(): void {
@@ -72,18 +71,6 @@ final class CatalogPreview {
 			&& [] === array_diff( $directives, [ 'private', 'no-store', 'no-cache', 'must-revalidate', 'max-age=0' ] );
 	}
 
-	public function enqueue(): void {
-		if ( $this->privateResponse ) {
-			wp_enqueue_script(
-				'tradematrix-catalog-estimate',
-				plugins_url( 'assets/js/catalog-estimate.js', dirname( __DIR__, 3 ) . '/tradematrix.php' ),
-				[ 'jquery' ],
-				'2',
-				true
-			);
-		}
-	}
-
 	public function archive(): void {
 		global $product;
 		if ( ! $this->privateResponse || ! ( is_shop() || is_product_taxonomy() ) || ! $product instanceof WC_Product
@@ -95,7 +82,8 @@ final class CatalogPreview {
 		$options = $this->estimate( $product, false );
 		$price   = $options[ $product->get_id() ][0]['label'] ?? null;
 		if ( null !== $price && self::hasPrivateCacheControl() ) {
-			printf( '<p class="tmx-catalog-estimate" data-tmx-private-catalog>%1$s %2$s</p>', esc_html__( 'Wholesale estimate per unit', 'tradematrix' ), esc_html( $price ) );
+			CatalogEstimateView::archive( $price );
+			CatalogEstimateView::enqueue();
 		}
 	}
 
@@ -110,16 +98,8 @@ final class CatalogPreview {
 			return;
 		}
 		$this->singleRendered = true;
-		$initial = $options[ $product->get_id() ][0]['label'] ?? '';
-		printf(
-			'<section hidden data-tmx-private-catalog data-tmx-catalog="%1$s" data-product="%2$s" data-fallback="%6$s"><p><span>%3$s</span> <output data-tmx-catalog-price aria-live="polite">%4$s</output></p><p>%5$s</p><ul data-tmx-catalog-tiers></ul></section>',
-			esc_attr( $encoded ),
-			esc_attr( (string) $product->get_id() ),
-			esc_html__( 'Wholesale estimate per unit', 'tradematrix' ),
-			esc_html( $initial ?: __( 'Choose an eligible item and quantity.', 'tradematrix' ) ),
-			esc_html__( 'Cart pricing is calculated separately.', 'tradematrix' ),
-			esc_attr__( 'No estimate for this selection.', 'tradematrix' )
-		);
+		CatalogEstimateView::product( $encoded, $product->get_id() );
+		CatalogEstimateView::enqueue();
 	}
 
 	private function estimate( WC_Product $product, bool $full ): array {

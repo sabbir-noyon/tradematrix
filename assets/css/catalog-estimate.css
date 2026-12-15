@@ -1,0 +1,54 @@
+.tmx-estimate, .tmx-estimate-card {
+	--tmx-store-ink: #292d32;
+	--tmx-store-copper: #b45328;
+	--tmx-store-dark: #914321;
+	--tmx-store-tint: #f3e7dc;
+	--tmx-store-neutral: #f5f5f4;
+	--tmx-store-paper: #ffffff;
+	box-sizing: border-box;
+}
+.tmx-estimate[hidden], .tmx-estimate-card[hidden], .tmx-estimate [hidden] { display: none !important; }
+.tmx-estimate {
+	border: 1px solid var(--tmx-store-tint);
+	border-inline-start: .2rem solid var(--tmx-store-copper);
+	border-radius: .5rem;
+	background: var(--tmx-store-paper);
+	color: var(--tmx-store-ink);
+	margin-block: 1rem 1.25rem;
+	padding: clamp(.75rem, 2vw, 1.125rem);
+	overflow-wrap: anywhere;
+}
+.tmx-estimate__summary { display: grid; gap: .5rem; }
+.tmx-estimate .tmx-estimate__summary h2 { margin: 0; color: inherit; font: inherit; font-weight: 650; }
+.tmx-estimate .tmx-estimate__summary p { margin: 0; font-size: .875em; }
+.tmx-estimate output {
+	color: var(--tmx-store-dark);
+	display: block;
+	font-weight: 650;
+	font-variant-numeric: tabular-nums;
+}
+.tmx-estimate table.tmx-estimate__tiers { margin: 1rem 0 0; width: 100%; border-collapse: collapse; table-layout: fixed; font-size: .9em; }
+.tmx-estimate .tmx-estimate__tiers caption { text-align: start; padding: 0 0 .375rem; font-weight: 650; }
+.tmx-estimate .tmx-estimate__tiers :is(th, td) {
+	background: var(--tmx-store-paper);
+	color: var(--tmx-store-ink);
+	text-align: start;
+	border: 0;
+	border-block-end: 1px solid var(--tmx-store-tint);
+	padding: .45rem .5rem;
+	vertical-align: top;
+	font-variant-numeric: tabular-nums;
+}
+.tmx-estimate .tmx-estimate__tiers thead th { background: var(--tmx-store-neutral); }
+.tmx-estimate .tmx-estimate__tiers tr[aria-current="true"] > * { background: var(--tmx-store-tint); }
+.tmx-estimate .tmx-estimate__current { color: var(--tmx-store-dark); display: block; font-size: .82em; }
+.tmx-estimate-card {
+	color: var(--tmx-store-ink);
+	background: var(--tmx-store-paper);
+	border-inline-start: .15rem solid var(--tmx-store-copper);
+	margin-block: .4rem .75rem;
+	padding: .25rem .5rem;
+	font-size: .875em;
+	overflow-wrap: anywhere;
+}
+.tmx-estimate-card strong { color: var(--tmx-store-dark); font-variant-numeric: tabular-nums; }

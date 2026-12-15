@@ -15,6 +15,12 @@ const options = {
 	13: [{ minimum: 1, label: '$9.00' }],
 };
 const fallback = 'No estimate for this selection.';
+const selection = 'Choose a variation to see an estimate.';
+const checking = 'Checking the selected variation…';
+const quantityMessage = 'Use a supported whole quantity.';
+const native = 'Native price applies';
+const current = 'Your quantity';
+const cells = (row) => row.children.map((cell) => cell.textContent);
 
 function element() {
 	return {
@@ -23,6 +29,10 @@ function element() {
 		textContent: '',
 		children: [],
 		removed: false,
+		attributes: {},
+		setAttribute(name, value) {
+			this.attributes[name] = value;
+		},
 		append(...children) {
 			this.children.push(...children);
 		},
@@ -88,8 +98,10 @@ function fixture({ forms = [cartForm(11)], data = JSON.stringify(options), singl
 	const archive = element();
 	const output = element();
 	const tiers = element();
+	const table = element();
+	tiers.closest = () => table;
 	const fragments = single ? [view, archive] : [archive];
-	view.dataset = { product: '11', tmxCatalog: data, fallback };
+	view.dataset = { product: '11', tmxCatalog: data, fallback, selection, checking, quantity: quantityMessage, native, current };
 	view.closest = (selector) => selector === '.summary' ? { querySelectorAll: () => forms } : null;
 	view.querySelector = (selector) => ({
 		'[data-tmx-catalog-price]': output,
@@ -109,13 +121,13 @@ function fixture({ forms = [cartForm(11)], data = JSON.stringify(options), singl
 		},
 		document: {
 			querySelector: () => single && !view.removed ? view : null,
-			querySelectorAll: () => fragments.filter((fragment) => !fragment.removed),
+			querySelectorAll: (selector) => (selector === '[data-tmx-catalog-archive]' ? [archive] : fragments).filter((fragment) => !fragment.removed),
 			createElement: element,
 		},
 	}, { filename: 'catalog-estimate.js' });
 
 	return {
-		view, archive, output, tiers, fragments, forms,
+		view, archive, output, tiers, table, fragments, forms,
 		boot: () => ready.shift()(),
 		pagehide: () => globalEvents.get('pagehide')(),
 		restore: (persisted) => globalEvents.get('pageshow')({ persisted }),
@@ -133,7 +145,11 @@ test('uses exactly one product-matched native form and handles delegated quantit
 	match.quantity.value = '5';
 	match.trigger('change', match.quantity);
 	assert.equal(page.output.textContent, '$6.00');
-	assert.deepEqual(page.tiers.children.map((row) => row.textContent), ['1–4: $8.00', '5–10000: $6.00']);
+	assert.deepEqual(page.tiers.children.map(cells), [['1–4', '$8.00'], ['5–10000', '$6.00']]);
+	assert.equal(page.table.hidden, false);
+	assert.equal(page.tiers.children[1].attributes['aria-current'], 'true');
+	assert.equal(page.tiers.children[1].children[0].children[0].textContent, current);
+	assert.equal(page.tiers.children[0].attributes['aria-current'], undefined);
 });
 
 test('clears estimates rather than guessing at absent, duplicate or mismatched controls', () => {
@@ -155,7 +171,7 @@ test('stale variation notifications cannot overwrite the current native ID', () 
 	const form = cartForm(11, true);
 	const page = fixture({ forms: [form] });
 	page.boot();
-	assert.equal(page.output.textContent, fallback);
+	assert.equal(page.output.textContent, selection);
 	form.variation.value = '12';
 	form.trigger('show_variation', null, { variation_id: 12 }, true);
 	assert.equal(page.output.textContent, '$7.00');
@@ -169,8 +185,9 @@ test('stale variation notifications cannot overwrite the current native ID', () 
 	form.trigger('show_variation', null, { variation_id: 12 }, true);
 	assert.equal(page.output.textContent, '$9.00');
 
+	form.fields[variationSelector][0].value = '0';
 	form.trigger('reset_data', null);
-	assert.equal(page.output.textContent, fallback);
+	assert.equal(page.output.textContent, selection);
 	assert.equal(page.tiers.children.length, 0);
 });
 
@@ -182,19 +199,21 @@ test('supports compatible quantity bounds and skips unsupported quantities and s
 	form.quantity.max = '6';
 	form.quantity.value = '5';
 	form.trigger('input', form.quantity);
-	assert.deepEqual(page.tiers.children.map((row) => row.textContent), ['3–4: $8.00', '5–6: $6.00']);
+	assert.deepEqual(page.tiers.children.map(cells), [['3–4', '$8.00'], ['5–6', '$6.00']]);
 	assert.equal(page.output.textContent, '$6.00');
 	for (const invalid of ['2', '7', '2.5', '1e1', '10001']) {
 		form.quantity.value = invalid;
 		form.trigger('input', form.quantity);
-		assert.equal(page.output.textContent, fallback);
+		assert.equal(page.output.textContent, quantityMessage);
+		assert.equal(page.table.hidden, true);
 	}
 	form.quantity.value = '5';
 	for (const [key, value] of [['step', '2'], ['step', 'any'], ['min', '2.5'], ['min', '0x3']]) {
 		const previous = form.quantity[key];
 		form.quantity[key] = value;
 		form.trigger('change', form.quantity);
-		assert.equal(page.output.textContent, fallback);
+		assert.equal(page.output.textContent, quantityMessage);
+		assert.equal(page.table.hidden, true);
 		assert.equal(page.tiers.children.length, 0);
 		form.quantity[key] = previous;
 	}
@@ -214,7 +233,7 @@ test('a native individually-sold variation excludes other quantities', () => {
 	assert.equal(page.tiers.children.length, 0);
 	form.quantity.value = '2';
 	form.trigger('change', form.quantity);
-	assert.equal(page.output.textContent, fallback);
+	assert.equal(page.output.textContent, quantityMessage);
 });
 
 test('discards captured estimates, dynamic fragments and all listeners on navigation', () => {
@@ -251,7 +270,9 @@ test('handles navigation before ready and restoration of an archive-only page', 
 	assert.equal(early.output.textContent, '');
 
 	const archiveOnly = fixture({ single: false });
+	assert.equal(archiveOnly.archive.hidden, true);
 	archiveOnly.boot();
+	assert.equal(archiveOnly.archive.hidden, false);
 	archiveOnly.restore(true);
 	assert.equal(archiveOnly.archive.removed, true);
 	assert.equal(archiveOnly.archive.textContent, '');
@@ -265,6 +286,32 @@ test('malformed payloads cannot render a personalized estimate', () => {
 	}
 	const page = fixture({ data: JSON.stringify({ 11: [{ minimum: 1, label: '$8.00' }, null] }) });
 	page.boot();
+	assert.equal(page.output.textContent, fallback);
+	assert.equal(page.tiers.children.length, 0);
+});
+
+test('native selection changes invalidate the prior tier before the matching purchasable event', () => {
+	const form = cartForm(11, true);
+	const page = fixture({ forms: [form] });
+	page.boot();
+	form.variation.value = '12';
+	form.trigger('change', form.variation);
+	assert.equal(page.output.textContent, checking);
+	form.trigger('show_variation', null, { variation_id: 12 }, true);
+	assert.equal(page.output.textContent, '$7.00');
+	form.quantity.value = '3';
+	form.trigger('change', form.quantity);
+	assert.equal(page.output.textContent, native);
+	assert.deepEqual(page.tiers.children.map(cells), [['1–2', '$7.00'], ['3–10000', native]]);
+
+	form.variation.value = '13';
+	form.trigger('change', form.variation);
+	form.variation.value = '12';
+	form.trigger('change', form.variation);
+	form.trigger('show_variation', null, { variation_id: 13 }, true);
+	assert.equal(page.output.textContent, checking);
+	assert.equal(page.table.hidden, true);
+	form.trigger('show_variation', null, { variation_id: 12 }, false);
 	assert.equal(page.output.textContent, fallback);
 	assert.equal(page.tiers.children.length, 0);
 });

@@ -80,6 +80,9 @@
 			return;
 		}
 
+		for (const card of document.querySelectorAll('[data-tmx-catalog-archive]')) {
+			card.hidden = false;
+		}
 		const view = document.querySelector('[data-tmx-catalog]');
 		if (!view) return;
 
@@ -91,7 +94,8 @@
 		const variable = form?.classList.contains('variations_form');
 		const output = view.querySelector('[data-tmx-catalog-price]');
 		const tiers = view.querySelector('[data-tmx-catalog-tiers]');
-		if (!form || !output || !tiers || !field(form, quantityField) || (variable &&
+		const table = tiers?.closest('table');
+		if (!form || !output || !table || !field(form, quantityField) || (variable &&
 			(field(form, 'input[name="product_id"]')?.value !== productId || !field(form, itemField)))) {
 			removeFragment(view);
 			return;
@@ -109,9 +113,10 @@
 			return;
 		}
 
-		const fallback = view.dataset.fallback ?? '';
+		const { fallback, selection, checking, quantity: quantityMessage, native, current } = view.dataset;
 		const controls = $(form);
 		let selected = variable ? null : productId;
+		let resolved = false;
 		let soldIndividually = false;
 		dispose = () => {
 			controls.off(scope);
@@ -122,54 +127,94 @@
 			removeFragment(view);
 		};
 
+		function announce(message) {
+			const text = message ?? fallback ?? '';
+			if (output.textContent !== text) output.textContent = text;
+		}
+
 		function render() {
 			if (!active) return;
 
 			const input = field(form, quantityField);
 			const bounds = quantityBounds(input);
-			const id = variable && field(form, itemField)?.value !== selected ? null : selected;
+			const nativeId = variable ? field(form, itemField)?.value : productId;
+			const id = nativeId === selected ? selected : null;
 			const rows = schedule(options, id);
 			const raw = input?.value ?? '';
 			const quantity = /^[1-9][0-9]{0,4}$/.test(raw) ? Number(raw) : 0;
 
-			output.textContent = fallback;
+			table.hidden = true;
 			tiers.replaceChildren();
-			if (!bounds || !rows.length) return;
+			if (!rows.length) {
+				if (variable && !positiveId.test(nativeId ?? '')) announce(selection);
+				else if (variable && !resolved) announce(checking);
+				else announce(fallback);
+				return;
+			}
+			if (!bounds) {
+				announce(quantityMessage);
+				return;
+			}
 			const [minimum, limit] = bounds;
 			const maximum = soldIndividually ? Math.min(1, limit) : limit;
-			if (minimum > maximum) return;
-
-			if (quantity >= minimum && quantity <= maximum) {
-				const current = rows.findLast((row) => row.minimum <= quantity);
-				output.textContent = current?.label ?? fallback;
+			if (quantity < minimum || quantity > maximum) {
+				announce(quantityMessage);
+				return;
 			}
 
+			const activeTier = rows.findLast((row) => row.minimum <= quantity);
+			announce(activeTier?.label ?? native);
 			if (rows.length < 2) return;
+
 			const entries = rows.flatMap((row, index) => {
 				const next = rows[index + 1];
 				const first = Math.max(minimum, row.minimum);
 				const last = Math.min(maximum, next ? next.minimum - 1 : maxQuantity);
 				if (first > last) return [];
-				const entry = document.createElement('li');
-				const interval = first === last ? String(first) : first + '–' + last;
-				entry.textContent = interval + ': ' + (row.label ?? fallback);
+				const entry = document.createElement('tr');
+				const threshold = document.createElement('th');
+				threshold.scope = 'row';
+				threshold.textContent = first === last ? String(first) : first + '–' + last;
+				const amount = document.createElement('td');
+				amount.textContent = row.label ?? native ?? fallback ?? '';
+				if (row === activeTier) {
+					entry.setAttribute('aria-current', 'true');
+					const marker = document.createElement('span');
+					marker.className = 'tmx-estimate__current';
+					marker.textContent = current ?? '';
+					threshold.append(marker);
+				}
+				entry.append(threshold, amount);
 				return [entry];
 			});
-			if (entries.length > 1) tiers.append(...entries);
+			if (entries.length > 1) {
+				tiers.append(...entries);
+				table.hidden = false;
+			}
 		}
 
 		if (variable) {
 			controls
 				.on('woocommerce_variation_select_change.tmxCatalog hide_variation.tmxCatalog reset_data.tmxCatalog', () => {
 					selected = null;
+					resolved = false;
 					soldIndividually = false;
 					render();
 				})
 				.on('woocommerce_variation_has_changed.tmxCatalog', render)
+				.on('change.tmxCatalog', itemField, () => {
+					if (field(form, itemField)?.value !== selected) {
+						selected = null;
+						resolved = false;
+						soldIndividually = false;
+					}
+					render();
+				})
 				.on('show_variation.tmxCatalog', (event, variation, purchasable) => {
 					const id = String(variation?.variation_id);
 					if (positiveId.test(id) && id === field(form, itemField)?.value) {
 						selected = purchasable === true ? id : null;
+						resolved = true;
 						soldIndividually = variation.is_sold_individually === 'yes';
 					}
 					render();

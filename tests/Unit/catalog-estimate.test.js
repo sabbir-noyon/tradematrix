@@ -91,7 +91,7 @@ function cartForm(id, variable = false) {
 	};
 }
 
-function fixture({ forms = [cartForm(11)], data = JSON.stringify(options), single = true } = {}) {
+function fixture({ forms = [cartForm(11)], data = JSON.stringify(options), single = true, withoutTierIntrinsics = false } = {}) {
 	const ready = [];
 	const globalEvents = new Map();
 	const view = element();
@@ -109,7 +109,7 @@ function fixture({ forms = [cartForm(11)], data = JSON.stringify(options), singl
 	})[selector] ?? null;
 	archive.textContent = 'Wholesale estimate $8.00';
 
-	vm.runInNewContext(source, {
+	const context = vm.createContext({
 		jQuery(value) {
 			if (typeof value === 'function') ready.push(value);
 			else return value.controls;
@@ -124,7 +124,11 @@ function fixture({ forms = [cartForm(11)], data = JSON.stringify(options), singl
 			querySelectorAll: (selector) => (selector === '[data-tmx-catalog-archive]' ? [archive] : fragments).filter((fragment) => !fragment.removed),
 			createElement: element,
 		},
-	}, { filename: 'catalog-estimate.js' });
+	});
+	if (withoutTierIntrinsics) {
+		vm.runInContext('delete Object.hasOwn; delete Array.prototype.findLast;', context);
+	}
+	vm.runInContext(source, context, { filename: 'catalog-estimate.js' });
 
 	return {
 		view, archive, output, tiers, table, fragments, forms,
@@ -150,6 +154,18 @@ test('uses exactly one product-matched native form and handles delegated quantit
 	assert.equal(page.tiers.children[1].attributes['aria-current'], 'true');
 	assert.equal(page.tiers.children[1].children[0].children[0].textContent, current);
 	assert.equal(page.tiers.children[0].attributes['aria-current'], undefined);
+});
+
+test('displays and updates quantity tiers without newer JavaScript intrinsics', () => {
+	const form = cartForm(11);
+	const page = fixture({ forms: [form], withoutTierIntrinsics: true });
+	page.boot();
+	assert.equal(page.output.textContent, '$8.00');
+	assert.equal(page.table.hidden, false);
+	form.quantity.value = '5';
+	form.trigger('input', form.quantity);
+	assert.equal(page.output.textContent, '$6.00');
+	assert.equal(page.tiers.children[1].attributes['aria-current'], 'true');
 });
 
 test('clears estimates rather than guessing at absent, duplicate or mismatched controls', () => {

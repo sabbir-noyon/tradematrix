@@ -64,7 +64,7 @@
 	}
 
 	function schedule(options, id) {
-		const rows = id && Object.hasOwn(options, id) ? options[id] : null;
+		const rows = id && Object.prototype.hasOwnProperty.call(options, id) ? options[id] : null;
 		if (!Array.isArray(rows) || rows.length > 12 || rows[0]?.minimum !== 1 || !rows.every((row, index) =>
 			row && Number.isInteger(row.minimum) && row.minimum <= maxQuantity &&
 			(!index || rows[index - 1].minimum < row.minimum) && (row.label === null || typeof row.label === 'string')
@@ -163,7 +163,11 @@
 				return;
 			}
 
-			const activeTier = rows.findLast((row) => row.minimum <= quantity);
+			let activeTierIndex = rows.length - 1;
+			while (activeTierIndex > 0 && rows[activeTierIndex].minimum > quantity) {
+				activeTierIndex--;
+			}
+			const activeTier = rows[activeTierIndex];
 			announce(activeTier?.label ?? native, activeTier?.label ? 'amount' : 'status');
 			if (rows.length < 2) return;
 

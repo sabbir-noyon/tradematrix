@@ -15,7 +15,7 @@ final class CatalogEstimateView {
 	public static function enqueue(): void {
 		$plugin = dirname( __DIR__, 3 ) . '/tradematrix.php';
 		wp_enqueue_style( self::HANDLE, plugins_url( 'assets/css/catalog-estimate.css', $plugin ), [], '4' );
-		wp_enqueue_script( self::HANDLE, plugins_url( 'assets/js/catalog-estimate.js', $plugin ), [ 'jquery' ], '4', true );
+		wp_enqueue_script( self::HANDLE, plugins_url( 'assets/js/catalog-estimate.js', $plugin ), [ 'jquery' ], '5', true );
 	}
 
 	public static function archive( string $label ): void {

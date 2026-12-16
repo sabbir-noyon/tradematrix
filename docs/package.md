@@ -10,8 +10,14 @@ The builder stages the selected file bytes from the committed Git tree. Its allo
 
 The ZIP has a single `tradematrix/` folder. Stable entry order, stored bytes, permissions and timestamps make repeated builds reproducible with the same committed inputs, PHP ZIP implementation and verified Composer PHAR. The separate `manifest.json` records source commit, plugin version, Composer provenance, archive SHA-256 and the size and SHA-256 of every entry. Compare two builds and verify each extracted file against its manifest. Preserve a failed build directory for diagnosis and use a fresh output folder for the next attempt.
 
-## Installation check
+## Install and verify the candidate
 
-Verify the archive hash first. Use a dedicated disposable single-site WordPress installation with a supported 64-bit PHP runtime, WooCommerce and MariaDB/InnoDB. In WordPress admin, choose **Plugins → Add Plugin → Upload Plugin**, then select the ZIP. Activate WooCommerce and TradeMatrix. Verify that the plugin opens its merchant workspace, creates the expected site-prefixed schema and retains the default-disabled pricing configuration. Leave the engine disabled for package qualification. Confirm uninstall retention only on a dedicated disposable synthetic fixture.
+1. Compare the ZIP SHA-256 with the supplied manifest. In Windows PowerShell use `Get-FileHash -Algorithm SHA256 -LiteralPath "path-to-zip"`. On Linux use `sha256sum path-to-zip`. Verify a new candidate separately even when its plugin version matches an earlier archive.
+2. Use an isolated single-site WordPress installation with active WooCommerce, 64-bit PHP with mysqli/mysqlnd and a writable MariaDB 10.11 or later InnoDB primary. Check the tested combinations in the [README](../README.md). Preserve a copy of the site database and files before replacing any existing installation.
+3. Choose **Plugins → Add Plugin → Upload Plugin** in WordPress administration, select the ZIP and activate TradeMatrix after WooCommerce. The plugin initializes its site-prefixed schema and managed capabilities.
+4. Open **TradeMatrix → Settings**. Confirm the store binding matches WooCommerce and pricing remains disabled. Open **Pricing rules** and **Pricing simulator** to check that the authorized workspace loads. On a published synthetic product, verify that WooCommerce still displays its native price.
+5. If a dependency or activation check fails, read the WordPress or TradeMatrix notice and verify the actual PHP, WooCommerce and database versions. Keep the earlier artifact and diagnostic evidence. Rehearse uninstall only on an isolated synthetic installation. Deactivation and uninstall retain TradeMatrix data and settings.
+
+The candidate includes built assets and the production Composer autoloader. The installation requires neither a frontend build nor Composer on the WordPress server.
 
 This archive is an internal, non-production candidate. Public distribution requires product licensing and author approval, compatibility qualification and release review. The plugin uses the `tradematrix` text domain and preserves the copy of Composer's license distributed with its loader.

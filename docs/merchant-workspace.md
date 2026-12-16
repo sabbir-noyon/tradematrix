@@ -11,6 +11,13 @@ Native lookups are available only to actors with the relevant WordPress or WooCo
 
 Fixed tiers use exact decimal strings. On a stale rule, review the current version and explicitly keep or discard the draft. When currency or precision changed while a fixed amount was open, review the old and new binding and confirm the amounts before the next save. An uncertain save retains its operation identity for retry in the tab. If the page has already closed, reconcile through the persisted record before trying a new operation.
 
+## First review
+
+1. In **Settings**, confirm the displayed store currency and precision. Leave the store's engine disabled while configuring or reviewing its rules.
+2. In **Pricing rules**, create a draft against a synthetic product or variation. Enter the target IDs returned by the catalog lookup. A tier's minimum is a quantity threshold for all eligible units of that specific purchasable item.
+3. In **Customer groups**, find an eligible synthetic customer. Assign a group only when operating a permitted test site. Read the result before attempting another change. A pending assignment requires reconciliation before it can be retried.
+4. In **Pricing simulator**, choose the catalog or fictional amount, enter the item and quantity, and inspect the server's result. The decision shows the current store and eligibility state, including disabled pricing. This operation neither saves the rule nor creates an order.
+
 ## Build and checks
 
 Use Node.js 22 and npm. From the plugin's Git checkout, run:

@@ -14,6 +14,6 @@ composer install --working-dir=tools/php-compatibility --no-plugins --no-scripts
 php vendor/bin/phpunit
 ```
 
-Use `composer install --no-dev --no-plugins --no-scripts` in a separate plugin build to generate the runtime autoloader without development dependencies. Install and activate TradeMatrix after WooCommerce. Activation verifies and initializes its site-prefixed tables and managed roles. Deactivation and uninstall retain merchant data.
+Use `composer install --no-dev --no-plugins --no-scripts` in a separate plugin build to generate the runtime autoloader without development dependencies. Install and activate TradeMatrix after WooCommerce. Activation verifies and initializes its site-prefixed tables and managed roles. Deactivation and uninstall retain merchant data. See [the internal package guide](docs/package.md) for a reproducible local ZIP and installation checks.
 
 See [the storage schema](docs/schema.md), [the administration API](docs/foundation-api.md), and [the WooCommerce cart contract](docs/woocommerce-contract.md) for the implemented boundaries. Keep local database configuration, backup files, and browser artifacts out of this checkout.

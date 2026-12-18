@@ -6,7 +6,7 @@ Use a clean Git checkout, 64-bit PHP 8.3 or later with mysqli and zip, and a ver
 php tools/build-package.php --composer=/path/to/composer.phar --output=/path/to/new-output
 ```
 
-The builder stages the selected file bytes from the committed Git tree. Its allowlist covers the plugin entry point, uninstall handler, PHP sources, required styles and scripts, committed merchant assets, Composer configuration and product documentation. It generates the runtime autoloader offline with Composer scripts and plugins disabled. Composer's runtime license notice travels with its generated files. The build checks the exact Composer file set and screens packaged content for private fixture markers and common credential formats without printing matching values. Runtime dependencies added to the lockfile require a packaging and license update.
+The builder stages the selected file bytes from the committed Git tree. Its allowlist covers the plugin entry point, uninstall handler, PHP sources, required styles and scripts, committed merchant assets, Composer configuration, product documentation and the project LICENSE. It generates the runtime autoloader offline with Composer scripts and plugins disabled. Composer's runtime license notice travels with its generated files. The build checks the exact Composer file set and screens packaged content for private fixture markers and common credential formats without printing matching values. Runtime dependencies added to the lockfile require a packaging and license update.
 
 The ZIP has a single `tradematrix/` folder. Stable entry order, stored bytes, permissions and timestamps make repeated builds reproducible with the same committed inputs, PHP ZIP implementation and verified Composer PHAR. The separate `manifest.json` records source commit, plugin version, Composer provenance, archive SHA-256 and the size and SHA-256 of every entry. Compare two builds and verify each extracted file against its manifest. Preserve a failed build directory for diagnosis and use a fresh output folder for the next attempt.
 
@@ -20,4 +20,4 @@ The ZIP has a single `tradematrix/` folder. Stable entry order, stored bytes, pe
 
 The candidate includes built assets and the production Composer autoloader. The installation requires neither a frontend build nor Composer on the WordPress server.
 
-This archive is an internal, non-production candidate. Public distribution requires product licensing and author approval, compatibility qualification and release review. The plugin uses the `tradematrix` text domain and preserves the copy of Composer's license distributed with its loader.
+This build produces an internal evaluation archive. TradeMatrix source is licensed under GPL-2.0-or-later. The archive carries the project LICENSE and preserves the distinct Composer loader notice at `vendor/composer/LICENSE`. License permissions and product release qualification are separate. The plugin uses the `tradematrix` text domain.

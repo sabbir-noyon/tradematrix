@@ -65,6 +65,7 @@ function outputDirectory(string $requested, string $root): string
 function productionPaths(array $git, string $root, string $revision): array
 {
     $paths = [
+        'LICENSE',
         'README.md',
         'assets/css/catalog-estimate.css',
         'assets/js/catalog-estimate.js',

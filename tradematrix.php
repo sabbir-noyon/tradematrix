@@ -5,6 +5,8 @@
  * Version: 0.1.0
  * Author: Sabbir Noyon
  * Author URI: https://www.sabbirnoyon.com
+ * License: GPL-2.0-or-later
+ * License URI: https://www.gnu.org/licenses/gpl-2.0.html
  * Requires at least: 7.0
  * Requires PHP: 8.3
  * Requires Plugins: woocommerce

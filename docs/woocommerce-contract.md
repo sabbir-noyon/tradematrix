@@ -67,4 +67,4 @@ The preview leaves unaffected native retail checkout and placed-order data
 with WooCommerce. Native checkout draft rejection remains in force on
 existing-order pay paths. Presented quote verification, payment retries,
 third-party checkout extensions, historical audit, public display pricing
-and compatibility claims require separate Phase 3 verification.
+and compatibility claims require separate native checkout verification.

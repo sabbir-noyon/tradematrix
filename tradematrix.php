@@ -3,6 +3,8 @@
  * Plugin Name: TradeMatrix
  * Description: Manage wholesale pricing rules and customer groups for WooCommerce.
  * Version: 0.1.0
+ * Author: Sabbir Noyon
+ * Author URI: https://www.sabbirnoyon.com
  * Requires at least: 7.0
  * Requires PHP: 8.3
  * Requires Plugins: woocommerce

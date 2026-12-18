@@ -76,9 +76,3 @@ Previously verified with PHPUnit 12.5.45: **151 tests and 1,150 assertions per P
 ## License
 
 TradeMatrix source is licensed under the **GNU General Public License, version 2 or, at your option, any later version** (`GPL-2.0-or-later`). See [LICENSE](LICENSE) for the complete GNU GPL version 2 text. Third-party files retain their respective licenses. Built archives include the Composer autoloader’s license notice.
-
-## Author
-
-**Author: Sabbir Noyon**
-
-**Website:** [https://www.sabbirnoyon.com](https://www.sabbirnoyon.com)

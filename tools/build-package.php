@@ -259,7 +259,12 @@ function buildPackage(string $composer, string $output): void
         throw new RuntimeException('Could not initialize the build directory.');
     }
     $sourceArchive = $workspace . '/source.zip';
-    runTool([...$git, 'archive', '--format=zip', '--output=' . $sourceArchive, $revision, '--', ...$paths], $root);
+    runTool([
+        ...$git,
+        '-c', 'core.autocrlf=false',
+        '-c', 'core.eol=lf',
+        'archive', '--format=zip', '--output=' . $sourceArchive, $revision, '--', ...$paths,
+    ], $root);
     $zip = openArchive($sourceArchive, ZipArchive::RDONLY);
     try {
         foreach ($paths as $path) {
